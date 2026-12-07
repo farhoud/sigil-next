@@ -1,6 +1,11 @@
+[workspace]
+members = ["crates/sigil-core"]
+exclude = ["tools"]
+resolver = "2"
+
 [package]
 name = "sigil"
-version = "0.0.1"
+version = "0.1.0-dev"
 edition = "2021"
 description = "Sigil v2 validation spike (DESIGN.md v0.3 / OLOG.md v0.3)"
 
@@ -13,6 +18,7 @@ name = "sigil"
 path = "src/main.rs"
 
 [dependencies]
+sigil-core = { path = "crates/sigil-core" }
 globset = "0.4"
 regex = "1"
 serde = { version = "1", features = ["derive"] }
