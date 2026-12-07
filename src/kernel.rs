@@ -1,0 +1,799 @@
+//! Plain deterministic verification kernel (OLOG.md v0.3): 6 objects, 9 relations, Belnap polarity.
+//! Objects: Comp/Tag/Rule = strings, Sym = `file::name`, Target = `store::Target`, Test = `file::title`.
+use crate::config::{self, glob, Config, Strict};
+use crate::design::Design;
+use crate::store::{self, Answer, Binding, Fact, IrRow, Proof, Prot, RatchetEntry, Store, Target};
+use crate::ts::{self, FileFacts};
+use crate::{sha_hex, Diag, Sev};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::path::{Path, PathBuf};
+
+#[derive(Default, Clone, Debug)]
+pub struct Opts {
+    pub design_only: bool,
+    pub strict: bool,
+    pub gate: bool,
+    pub base: Option<String>,
+    /// Apply OLOG Law 2.2/2.3 literally, i.e. treat `@import` vocabulary links (`uses`) as code imports.
+    pub literal_uses: bool,
+}
+
+pub struct World {
+    pub root: PathBuf,
+    pub cfg: Config,
+    pub design: Design,
+    pub ir: Vec<(String, IrRow)>,
+    pub ir_errs: Vec<String>,
+    pub bindings: Vec<Binding>,
+    pub answers: Vec<Answer>,
+    pub ratchet: BTreeMap<String, RatchetEntry>,
+    pub proofs: BTreeMap<String, Proof>,
+    pub files: Vec<String>,
+    pub code: BTreeMap<String, FileFacts>,
+    pub file_comp: BTreeMap<String, String>,
+    pub scope_diags: Vec<Diag>,
+}
+
+impl World {
+    pub fn load(root: &Path) -> Result<World, String> {
+        let cfg = Config::load(root)?;
+        let design = Design::load(root, &cfg);
+        let st = Store::new(root);
+        let (ir, ir_errs) = st.ir();
+        let files = config::walk(root);
+        let code = ts::load_code(root, &files);
+        let (mut file_comp, mut scope_diags) = (BTreeMap::new(), vec![]);
+        for f in code.keys() {
+            match cfg.owner_of(f) {
+                Ok(Some(c)) => {
+                    file_comp.insert(f.clone(), c);
+                }
+                Err(d) => scope_diags.push(d),
+                _ => {}
+            }
+        }
+        Ok(World {
+            root: root.into(),
+            cfg,
+            design,
+            ir,
+            ir_errs,
+            bindings: st.bindings(),
+            answers: st.answers(),
+            ratchet: st.ratchet(),
+            proofs: st.proofs(),
+            files,
+            code,
+            file_comp,
+            scope_diags,
+        })
+    }
+    pub fn comp_files(&self, c: &str) -> Vec<&String> {
+        self.file_comp.iter().filter(|(_, k)| *k == c).map(|(f, _)| f).collect()
+    }
+    /// Greenfield: a component whose configured scope matches zero files is checked design-only.
+    pub fn managed(&self, c: &str) -> bool {
+        self.cfg.comps.contains_key(c) && !self.comp_files(c).is_empty()
+    }
+    /// Sound-ish `dep_closure_hash`: normalized-AST hashes of a test file and its local import closure.
+    pub fn dep_closure_hash(&self, file: &str) -> String {
+        let (mut seen, mut q) = (BTreeSet::new(), vec![file.to_string()]);
+        let mut parts = vec![];
+        while let Some(f) = q.pop() {
+            if !seen.insert(f.clone()) {
+                continue;
+            }
+            match self.code.get(&f) {
+                Some(ff) => {
+                    parts.push(format!("{f}={}", ff.hash));
+                    q.extend(ff.imports.iter().filter_map(|i| ts::resolve(&f, &i.spec, &self.code)));
+                }
+                None => parts.push(format!("{f}={}", sha_hex(&[&std::fs::read_to_string(self.root.join(&f)).unwrap_or_default()]))),
+            }
+        }
+        parts.sort();
+        sha_hex(&[&parts.join("|")])[..16].to_string()
+    }
+    pub fn test_exists(&self, id: &str) -> bool {
+        let Some((f, title)) = id.split_once("::") else { return false };
+        std::fs::read_to_string(self.root.join(f)).map(|t| t.contains(title.rsplit(" > ").next().unwrap_or(title))).unwrap_or(false)
+    }
+}
+
+#[derive(Default, Debug)]
+pub struct Report {
+    pub diags: Vec<Diag>,
+    /// `Comp:rule` → Open | Proven | Refuted | Conflict | Unrun
+    pub rules: BTreeMap<String, &'static str>,
+}
+
+impl Report {
+    pub fn count(&self, s: Sev) -> usize {
+        self.diags.iter().filter(|d| d.sev == s).count()
+    }
+    pub fn has(&self, code: &str) -> bool {
+        self.diags.iter().any(|d| d.code == code)
+    }
+    pub fn find(&self, code: &str) -> Vec<&Diag> {
+        self.diags.iter().filter(|d| d.code == code).collect()
+    }
+    pub fn status_count(&self, s: &str) -> usize {
+        self.rules.values().filter(|v| **v == s).count()
+    }
+}
+
+#[derive(Default)]
+pub struct Uf(BTreeMap<String, String>);
+impl Uf {
+    pub fn find(&mut self, x: &str) -> String {
+        let p = self.0.get(x).cloned().unwrap_or_else(|| x.to_string());
+        if p == x {
+            return p;
+        }
+        let r = self.find(&p);
+        self.0.insert(x.to_string(), r.clone());
+        r
+    }
+    pub fn union(&mut self, a: &str, b: &str) {
+        let (ra, rb) = (self.find(a), self.find(b));
+        if ra != rb {
+            self.0.insert(ra, rb);
+        }
+    }
+}
+
+pub type Graph = BTreeMap<String, BTreeSet<String>>;
+
+fn bfs_path(g: &Graph, from: &str, to: &str) -> Option<Vec<String>> {
+    let (mut prev, mut q) = (BTreeMap::<String, String>::new(), VecDeque::from([from.to_string()]));
+    while let Some(n) = q.pop_front() {
+        for m in g.get(&n).into_iter().flatten() {
+            if m == to {
+                let (mut p, mut cur) = (vec![m.clone()], n.clone());
+                while cur != from {
+                    p.push(cur.clone());
+                    cur = prev[&cur].clone();
+                }
+                p.push(from.to_string());
+                p.reverse();
+                return Some(p);
+            }
+            if m != from && !prev.contains_key(m) {
+                prev.insert(m.clone(), n.clone());
+                q.push_back(m.clone());
+            }
+        }
+    }
+    None
+}
+
+fn reach(g: &Graph, from: &str) -> BTreeSet<String> {
+    let (mut seen, mut q) = (BTreeSet::new(), vec![from.to_string()]);
+    while let Some(n) = q.pop() {
+        for m in g.get(&n).into_iter().flatten() {
+            if seen.insert(m.clone()) {
+                q.push(m.clone());
+            }
+        }
+    }
+    seen
+}
+
+/// Strongly connected groups (mutual reachability), each reported once.
+pub fn cycles(g: &Graph) -> Vec<Vec<String>> {
+    let mut out: BTreeSet<Vec<String>> = BTreeSet::new();
+    for a in g.keys() {
+        let ra = reach(g, a);
+        if ra.contains(a) {
+            let mut grp: Vec<String> = ra.iter().filter(|b| reach(g, b).contains(a)).cloned().collect();
+            grp.push(a.clone());
+            grp.sort();
+            grp.dedup();
+            out.insert(grp);
+        }
+    }
+    out.into_iter().collect()
+}
+
+fn tkey(t: &Target) -> String {
+    match t {
+        Target::Comp(c) => format!("Comp:{c}"),
+        Target::Path(p) => format!("Path:{p}"),
+        Target::Pkg(p) => format!("Pkg:{p}"),
+    }
+}
+
+/// Dual `TComp`/`TPath` emission (+ `TPkg`) for everything reachable from a component's files.
+/// `stop_at_managed` bounds the walk at other managed components (direct dependencies only).
+pub fn observed_targets(w: &World, comp: &str, prefixes: &BTreeSet<String>, stop_at_managed: bool) -> BTreeMap<String, Vec<String>> {
+    let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut q: VecDeque<(String, Vec<String>)> = w.comp_files(comp).into_iter().map(|f| (f.clone(), vec![f.clone()])).collect();
+    let mut seen: BTreeSet<String> = q.iter().map(|x| x.0.clone()).collect();
+    while let Some((f, path)) = q.pop_front() {
+        let Some(ff) = w.code.get(&f) else { continue };
+        for imp in &ff.imports {
+            if let Some(p) = ts::pkg_name(&imp.spec) {
+                out.entry(format!("Pkg:{p}")).or_insert_with(|| [path.clone(), vec![imp.spec.clone()]].concat());
+            }
+            let Some(g) = ts::resolve(&f, &imp.spec, &w.code) else { continue };
+            let gp = [path.clone(), vec![g.clone()]].concat();
+            let owner = w.file_comp.get(&g);
+            if let Some(o) = owner.filter(|o| *o != comp) {
+                out.entry(format!("Comp:{o}")).or_insert_with(|| gp.clone());
+            }
+            for p in prefixes.iter().filter(|p| g == **p || g.starts_with(&format!("{p}/"))) {
+                out.entry(format!("Path:{p}")).or_insert_with(|| gp.clone());
+            }
+            if owner.map(|o| o != comp && stop_at_managed).unwrap_or(false) {
+                continue;
+            }
+            if seen.insert(g.clone()) {
+                q.push_back((g, gp));
+            }
+        }
+    }
+    out
+}
+
+fn fp_lines(text: &str, a: usize, b: usize) -> String {
+    let body: Vec<&str> = text.lines().skip(a.saturating_sub(1)).take(b + 1 - a.min(b + 1)).map(|l| l.trim_end()).collect();
+    sha_hex(&[&body.join("\n")])[..8].to_string()
+}
+
+/// Fingerprint of the lines `[a, b]` computed by Rust (agents pass integers only).
+pub fn anchor_fp(root: &Path, file: &str, a: usize, b: usize) -> Option<String> {
+    Some(fp_lines(&std::fs::read_to_string(root.join(file)).ok()?, a, b))
+}
+
+pub struct Seed {
+    pub comp: String,
+    pub id: String,
+    pub fp: String,
+    pub file: String,
+    pub line: usize,
+    pub idents: BTreeSet<String>,
+}
+
+pub fn seeds(w: &World) -> Vec<Seed> {
+    let mut v = vec![];
+    for (f, c) in &w.file_comp {
+        let ff = &w.code[f];
+        for (line, enc) in &ff.catches {
+            let d = ff.defs.iter().find(|d| d.name == *enc);
+            v.push(Seed {
+                comp: c.clone(),
+                id: format!("seed:catch-swallow:{f}::{enc}"),
+                fp: d.map(|d| d.h.clone()).unwrap_or_else(|| ff.hash[..8].to_string()),
+                file: f.clone(),
+                line: *line,
+                idents: d.map(|d| d.idents.clone()).unwrap_or_default(),
+            });
+        }
+    }
+    v
+}
+
+/// STAMPED: `<40` chars or zero identifiers from the challenged code.
+pub fn stamped(text: &str, idents: &BTreeSet<String>) -> bool {
+    text.trim().chars().count() < 40 || !idents.iter().any(|i| i.len() > 1 && store::word_in(i, text))
+}
+
+pub fn check(w: &World, o: &Opts) -> Report {
+    let mut r = Report::default();
+    let esc = |d: Sev, e: Sev| if o.strict || o.gate { e } else { d };
+    let comps: BTreeSet<String> = w.design.comps().map(|c| c.name.clone()).collect();
+    r.diags.extend(w.design.diags.iter().cloned());
+    r.diags.extend(w.scope_diags.iter().cloned());
+    r.diags.extend(w.ir_errs.iter().map(|e| Diag::new("IrStale", Sev::Err, e.clone(), "unparseable IR row (untrusted)")));
+
+    // ---- Law 5: prose-to-IR coherence + anti-hollowing; only validated rows feed the relations.
+    let base_rows = o.base.as_deref().map(|b| base_ir(w, b)).unwrap_or_default();
+    let mut facts: Vec<(String, Fact)> = vec![];
+    for f in w.design.compiled_facets() {
+        let key = f.key();
+        let Some((_, row)) = w.ir.iter().find(|(c, row)| *c == f.comp && row.key == key) else {
+            r.diags.push(Diag::new("IrStale", Sev::Err, format!("{}:{key}", f.comp), "facet has no compiled IR row (run `sigil sync`)"));
+            continue;
+        };
+        if row.sha[..8.min(row.sha.len())] != f.sha()[..8] {
+            r.diags.push(Diag::new("IrStale", Sev::Err, format!("{}:{key}", f.comp), "row sha does not match facet content"));
+            continue;
+        }
+        if let Err(why) = store::validate_row(row, f, &comps) {
+            let (code, sev) = if why.contains("names component") { ("FactsHollowed", esc(Sev::Warn, Sev::Err)) } else { ("IrStale", Sev::Err) };
+            r.diags.push(Diag::new(code, sev, format!("{}:{key}", f.comp), why));
+            continue;
+        }
+        if let Some(b) = base_rows.get(&(f.comp.clone(), key.clone())) {
+            if !b.facts.is_empty() && row.facts.is_empty() {
+                r.diags.push(Diag::new(
+                    "FactsHollowed",
+                    if o.gate { Sev::Err } else { Sev::Warn },
+                    format!("{}:{key}", f.comp),
+                    "formalized facet downgraded to `unformalized` vs base",
+                ));
+            }
+        }
+        for fact in &row.facts {
+            if let Some(bad) = store::fact_refs(fact).into_iter().find(|c| !comps.contains(*c)) {
+                r.diags.push(Diag::new("DanglingRef", Sev::Err, format!("{}:{key}", f.comp), format!("unknown component `{bad}`")));
+            } else {
+                facts.push((f.comp.clone(), fact.clone()));
+            }
+        }
+    }
+
+    // ---- Relations D: uses / allows / forbids / only_importer / claims.
+    let uses = w.design.uses();
+    let mut dep: Graph = Graph::new();
+    let (mut forbids, mut allows, mut closed, mut acyclic) = (vec![], BTreeMap::<String, BTreeSet<String>>::new(), BTreeSet::new(), vec![]);
+    let (mut only, mut exposes, mut rules, mut depends) = (vec![], BTreeSet::<(String, String)>::new(), BTreeMap::<String, BTreeSet<String>>::new(), vec![]);
+    for (owner, f) in &facts {
+        match f {
+            Fact::Forbids { subject, target, declared_in } => forbids.push((subject.clone(), target.clone(), declared_in.clone())),
+            Fact::Allows { subject, target: Target::Comp(t), .. } => {
+                allows.entry(subject.clone()).or_default().insert(t.clone());
+                dep.entry(subject.clone()).or_default().insert(t.clone());
+            }
+            Fact::Depends { subject, target: Target::Comp(t) } => {
+                depends.push((subject.clone(), t.clone(), None::<String>));
+                dep.entry(subject.clone()).or_default().insert(t.clone());
+            }
+            Fact::ClosedDeps { subject } => {
+                closed.insert(subject.clone());
+            }
+            Fact::Acyclic { over } => acyclic.push(over.clone()),
+            Fact::OnlyImporter { of, allowed, declared_in } => only.push((of.clone(), allowed.clone(), declared_in.clone())),
+            Fact::Exposes { tag } => {
+                exposes.insert((owner.clone(), tag.clone()));
+            }
+            Fact::Rule { id, .. } => {
+                rules.entry(owner.clone()).or_default().insert(id.clone());
+            }
+            _ => {}
+        }
+    }
+    for (a, b) in &uses {
+        dep.entry(a.clone()).or_default().insert(b.clone());
+    }
+    // Tag-granular dependencies (`Depends` + `tag`) are carried in the optional `tag` of the fact text:
+    // compiled as `Depends{subject,target}`; tag-level imports are recorded as a Rule-free `Depends` on the comp.
+    let tag_deps = tag_depends(&w.ir, &w.design);
+
+    // Law 2.1 exclusion (design side): d_dep+ ∩ forbids.
+    let mut seen_fd: BTreeSet<(String, String)> = BTreeSet::new();
+    for (s, t, _) in &forbids {
+        if let Target::Comp(b) = t {
+            if let (true, Some(p)) = (seen_fd.insert((s.clone(), b.clone())), bfs_path(&dep, s, b)) {
+                let by: BTreeSet<&str> = forbids.iter().filter(|f| f.0 == *s && f.1 == *t).map(|f| f.2.as_str()).collect();
+                r.diags.push(Diag::new(
+                    "ForbiddenDependency",
+                    Sev::Err,
+                    s.clone(),
+                    format!("{} (forbidden by {})", p.join(" -> "), by.into_iter().collect::<Vec<_>>().join("+")),
+                ));
+            }
+        }
+    }
+    // Law 2.4 claim-conditioned acyclicity (design side).
+    let cyc = |r: &mut Report, g: &Graph, what: &str| {
+        for grp in cycles(g) {
+            let claimed = acyclic.iter().any(|ov| ov.iter().any(|c| grp.contains(c)));
+            let p = bfs_path(g, &grp[0], &grp[0]).unwrap_or(grp.clone());
+            r.diags.push(Diag::new(
+                "DependencyCycle",
+                if claimed { Sev::Err } else { Sev::Warn },
+                grp.join(","),
+                format!("{what} cycle {}{}", p.join(" -> "), if claimed { " (acyclic claimed)" } else { "" }),
+            ));
+        }
+    };
+    cyc(&mut r, &dep, "design");
+    // Law 2.2 closed-world and Law 2.3 visibility (design side). `uses` only counts in literal mode.
+    let declared: Vec<(String, String)> =
+        depends.iter().map(|(a, b, _)| (a.clone(), b.clone())).chain(if o.literal_uses { uses.iter().cloned().collect() } else { vec![] }).collect();
+    for (a, b) in &declared {
+        if closed.contains(a) && !allows.get(a).map(|s| s.contains(b)).unwrap_or(false) {
+            r.diags.push(Diag::new("ClosedWorldViolation", esc(Sev::Warn, Sev::Err), a.clone(), format!("{a} -> {b} is outside its allowed set")));
+        }
+    }
+    let imported: Vec<(String, String, String)> = if o.literal_uses { w.design.imported_tags().into_iter().collect() } else { tag_deps.clone() };
+    let mut vis: BTreeMap<(String, String, String), (Vec<String>, BTreeSet<String>)> = BTreeMap::new();
+    for (of, allowed, by) in &only {
+        for (c, x, t) in &imported {
+            let hit = match of {
+                Prot::Tag { comp, tag } => comp == x && tag == t,
+                Prot::Comp(p) => p == x,
+            };
+            if hit && c != x && !allowed.contains(c) {
+                let e = vis.entry((c.clone(), x.clone(), t.clone())).or_default();
+                e.0 = allowed.clone();
+                e.1.insert(by.clone());
+            }
+        }
+        if let Prot::Comp(p) = of {
+            for (c, x, _) in &depends {
+                if x == p && c != p && !allowed.contains(c) {
+                    r.diags.push(Diag::new("VisibilityBreach", Sev::Err, c.clone(), format!("{c} depends on {p}; only {allowed:?} may")));
+                }
+            }
+        }
+    }
+    for ((c, x, t), (allowed, by)) in vis {
+        r.diags.push(Diag::new(
+            "VisibilityBreach",
+            Sev::Err,
+            c.clone(),
+            format!("{c} imports `{t}` of {x}; only {allowed:?} may (declared in {})", by.into_iter().collect::<Vec<_>>().join("+")),
+        ));
+    }
+    // Waives → decisions group must exist.
+    for b in &w.bindings {
+        if let Binding::Waives { comp, group, .. } = b {
+            let ok = w.design.comp(comp).map(|c| c.facets.iter().any(|f| f.contract == "decisions" && f.group.as_deref() == Some(group))).unwrap_or(false);
+            if !ok {
+                r.diags.push(Diag::new("DanglingRef", Sev::Err, comp.clone(), format!("Waives references missing decisions group `{group}`")));
+            }
+        }
+    }
+    // Probes / anchors are file-level invariants: checked even without any managed code.
+    for b in &w.bindings {
+        match b {
+            Binding::Anchor { comp, file, lines, fp, .. } => {
+                if anchor_fp(&w.root, file, lines[0], lines[1]).as_deref() != Some(fp.as_str()) {
+                    r.diags.push(Diag::new(
+                        "AnchorLost",
+                        Sev::Err,
+                        comp.clone(),
+                        format!("{file}:{}-{} fingerprint drifted or file missing", lines[0], lines[1]),
+                    ));
+                }
+            }
+            Binding::Probe { comp, glob: g, pattern, expect, .. } => {
+                let m = glob(g);
+                let hits = w
+                    .files
+                    .iter()
+                    .filter(|f| m.is_match(f))
+                    .filter(|f| std::fs::read_to_string(w.root.join(f)).map(|t| t.contains(pattern.as_str())).unwrap_or(false))
+                    .count();
+                if (expect == "absent" && hits > 0) || (expect == "present" && hits == 0) {
+                    r.diags.push(Diag::new("AnchorLost", Sev::Err, comp.clone(), format!("probe `{pattern}` expected {expect} in {g}")));
+                }
+            }
+            _ => {}
+        }
+    }
+    if o.design_only {
+        return finish(r);
+    }
+
+    // ---- Relations I: observed code facts.
+    let prefixes: BTreeSet<String> =
+        forbids.iter().filter_map(|(_, t, _)| if let Target::Path(p) = t { Some(p.trim_end_matches('/').to_string()) } else { None }).collect();
+    let managed: Vec<&String> = w.cfg.comps.keys().filter(|c| w.managed(c)).collect();
+    let mut direct: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut obs: Graph = Graph::new();
+    for c in &managed {
+        for (t, path) in observed_targets(w, c, &prefixes, false) {
+            if let Some(cc) = t.strip_prefix("Comp:") {
+                obs.entry(c.to_string()).or_default().insert(cc.to_string());
+            }
+            for (s, tg, by) in &forbids {
+                if s == *c && tkey(tg) == t {
+                    r.diags.push(Diag::new("ForbiddenDependency", Sev::Err, s.clone(), format!("{} (forbidden by {by})", path.join(" -> "))));
+                }
+            }
+        }
+        direct.insert(c.to_string(), observed_targets(w, c, &prefixes, true).into_keys().filter_map(|t| t.strip_prefix("Comp:").map(String::from)).collect());
+    }
+    cyc(&mut r, &obs, "runtime");
+    for (a, bs) in &direct {
+        for b in bs {
+            let declared_edge = depends.iter().any(|(x, y, _)| x == a && y == b)
+                || allows.get(a).map(|s| s.contains(b)).unwrap_or(false)
+                || uses.contains(&(a.clone(), b.clone()));
+            if closed.contains(a) && !allows.get(a).map(|s| s.contains(b)).unwrap_or(false) {
+                r.diags.push(Diag::new("ClosedWorldViolation", esc(Sev::Warn, Sev::Err), a.clone(), format!("runtime import {a} -> {b} outside allowed set")));
+            } else if !declared_edge
+                && matches!(w.cfg.comps[a].strict, Strict::Ratchet | Strict::On)
+                && !w.ratchet.get(a).map(|e| e.imports.contains(&format!("Comp:{b}"))).unwrap_or(false)
+            {
+                r.diags.push(Diag::new("ClosedWorldViolation", Sev::Err, a.clone(), format!("new undeclared runtime import {a} -> {b}")));
+            }
+        }
+    }
+
+    let Symbols { mut uf, exports, defines } = symbols(w);
+    let in_comp = |uf: &mut Uf, set: Option<&BTreeSet<String>>, s: &str| {
+        let r = uf.find(s);
+        set.map(|x| x.iter().any(|e| uf.find(e) == r)).unwrap_or(false)
+    };
+
+    // Law 3: forward soundness of bindings.
+    let tag_owned = |c: &str, t: &str| w.design.comp(c).map(|x| x.tags.contains(t)).unwrap_or(false);
+    for b in &w.bindings {
+        let c = b.comp();
+        if !comps.contains(c) {
+            r.diags.push(Diag::new("DanglingRef", Sev::Err, c.to_string(), "binding names an undeclared component"));
+            continue;
+        }
+        if !w.managed(c) {
+            continue;
+        }
+        let rule_ok = |id: &str| rules.get(c).map(|s| s.contains(id)).unwrap_or(false);
+        match b {
+            Binding::Implements { tag, sym, .. } => {
+                if !tag_owned(c, tag) {
+                    r.diags.push(Diag::new("DanglingRef", Sev::Err, c.to_string(), format!("Implements names unknown Tag `{tag}`")));
+                } else if !in_comp(&mut uf, if exposes.contains(&(c.to_string(), tag.clone())) { exports.get(c) } else { defines.get(c) }, sym)
+                    && !in_comp(&mut uf, exports.get(c), sym)
+                {
+                    r.diags.push(Diag::new("BrokenBinding", Sev::Err, c.to_string(), format!("`{tag}` bound to missing symbol {sym}")));
+                }
+            }
+            Binding::ImplementsRule { rule, sym, .. } => {
+                if !rule_ok(rule) {
+                    r.diags.push(Diag::new("DanglingRef", Sev::Err, c.to_string(), format!("unknown rule {rule}")));
+                } else if !in_comp(&mut uf, defines.get(c), sym) && !in_comp(&mut uf, exports.get(c), sym) {
+                    r.diags.push(Diag::new("BrokenBinding", Sev::Err, c.to_string(), format!("{rule} bound to missing symbol {sym}")));
+                }
+            }
+            Binding::TestedBy { rule, test, .. } => {
+                if !rule_ok(rule) {
+                    r.diags.push(Diag::new("DanglingRef", Sev::Err, c.to_string(), format!("unknown rule {rule}")));
+                } else if !w.test_exists(test) {
+                    r.diags.push(Diag::new("BrokenBinding", Sev::Err, c.to_string(), format!("test {test} not found on disk")));
+                }
+            }
+            _ => {}
+        }
+    }
+    for (c, tag) in &exposes {
+        if w.managed(c) && !w.bindings.iter().any(|b| matches!(b, Binding::Implements { comp, tag: t, .. } if comp == c && t == tag)) {
+            r.diags.push(Diag::new(
+                "ObligationUnbindable",
+                Sev::Warn,
+                c.clone(),
+                format!("Exposes `{tag}` has no code representation bound yet (owner question)"),
+            ));
+        }
+    }
+    // Law 3.3 reverse completeness (ratcheted).
+    for c in &managed {
+        let cfg = &w.cfg.comps[*c];
+        let base = w.ratchet.get(*c);
+        let bound: Vec<&str> = w
+            .bindings
+            .iter()
+            .filter(|b| b.comp() == *c)
+            .filter_map(|b| match b {
+                Binding::Implements { sym, .. } | Binding::ImplementsRule { sym, .. } | Binding::Waives { sym, .. } => Some(sym.as_str()),
+                _ => None,
+            })
+            .collect();
+        let mut bound_cls: BTreeSet<String> = bound.iter().map(|s| uf.find(s)).collect();
+        for s in base.iter().flat_map(|b| b.exports.iter()) {
+            bound_cls.insert(uf.find(s));
+        }
+        let cur: BTreeSet<String> = exports.get(*c).cloned().unwrap_or_default();
+        for e in &cur {
+            if cfg.boundary_exports && !boundary(w, c, e) {
+                continue;
+            }
+            if bound_cls.contains(&uf.find(e)) {
+                continue;
+            }
+            let sev = if o.strict || cfg.strict == Strict::On || cfg.strict == Strict::Ratchet { Sev::Err } else { Sev::Warn };
+            r.diags.push(Diag::new(
+                "UnexplainedExport",
+                sev,
+                c.to_string(),
+                format!("export {e} is not covered by a Claim, Waives, exclude or ratchet baseline"),
+            ));
+        }
+        for old in base.iter().flat_map(|b| b.exports.iter()).filter(|e| !cur.contains(*e)) {
+            r.diags.push(Diag::new(
+                "WaiverObsolete",
+                Sev::Warn,
+                c.to_string(),
+                format!("ratchet baseline entry {old} no longer exists (run `sigil ratchet --tighten`)"),
+            ));
+        }
+    }
+
+    // Law 4: Belnap 2-bit polarity per rule.
+    for (c, ids) in &rules {
+        for id in ids {
+            let linked: Vec<&String> = w
+                .bindings
+                .iter()
+                .filter_map(|b| match b {
+                    Binding::TestedBy { comp, rule, test } if comp == c && rule == id => Some(test),
+                    _ => None,
+                })
+                .collect();
+            let outcome = |t: &str| -> Option<&str> {
+                let p = w.proofs.get(t)?;
+                (p.dep_closure_hash == w.dep_closure_hash(t.split("::").next()?)).then_some(p.outcome.as_str())
+            };
+            let fail = linked.iter().any(|t| outcome(t) == Some("Fail"));
+            let rfp = rule_fp(w, c, id);
+            let refuted = w.answers.iter().any(|a| a.comp == *c && a.kind == "REFUTED" && a.rule.as_deref() == Some(id) && a.code_fp == rfp);
+            let all_pass = !linked.is_empty() && linked.iter().all(|t| outcome(t) == Some("Pass"));
+            let unrun = linked.iter().any(|t| outcome(t).is_none());
+            let (t, f) = (all_pass, fail || refuted);
+            let st = match (t, f) {
+                (true, true) => {
+                    r.diags.push(Diag::new("RuleConflict", Sev::Err, format!("{c}:{id}"), "passing tests cannot erase a refutation"));
+                    "Conflict"
+                }
+                (false, true) => {
+                    r.diags.push(Diag::new("RuleRefuted", Sev::Err, format!("{c}:{id}"), "linked test failed or human REFUTED tombstone active"));
+                    "Refuted"
+                }
+                (true, false) => "Proven",
+                _ if unrun => {
+                    r.diags.push(Diag::new("LinkedTestUnrun", esc(Sev::Warn, Sev::Err), format!("{c}:{id}"), "a linked test has no fresh proof; never Proven"));
+                    "Unrun"
+                }
+                _ => "Open",
+            };
+            r.rules.insert(format!("{c}:{id}"), st);
+        }
+    }
+
+    // Deterministic-seed challenges.
+    for s in seeds(w) {
+        let ans = w.answers.iter().find(|a| a.comp == s.comp && a.challenge == s.id && a.code_fp == s.fp);
+        let cleared = ans.map(|a| a.kind != "REFUTED" && !(o.gate && stamped(&a.answer, &s.idents))).unwrap_or(false);
+        if !cleared {
+            r.diags.push(Diag::new(
+                "ChallengeOpen",
+                if o.gate { Sev::Err } else { Sev::Info },
+                format!("{}:{}", s.file, s.line),
+                format!("{} unanswered (non-rethrowing catch)", s.id),
+            ));
+        }
+    }
+    finish(r)
+}
+
+pub struct Symbols {
+    pub uf: Uf,
+    pub exports: BTreeMap<String, BTreeSet<String>>,
+    pub defines: BTreeMap<String, BTreeSet<String>>,
+}
+
+/// Law 1: intra-component alias quotient (union-find) — merges only when `comp(a) == comp(b)`.
+pub fn symbols(w: &World) -> Symbols {
+    let (mut uf, mut exports, mut defines): (Uf, BTreeMap<String, BTreeSet<String>>, BTreeMap<String, BTreeSet<String>>) =
+        (Uf::default(), BTreeMap::new(), BTreeMap::new());
+    fn names_of(w: &World, f: &str, seen: &mut BTreeSet<String>) -> BTreeSet<String> {
+        let mut n = BTreeSet::new();
+        if !seen.insert(f.to_string()) {
+            return n;
+        }
+        if let Some(ff) = w.code.get(f) {
+            n.extend(ff.exports.iter().map(|e| e.0.clone()));
+            n.extend(ff.reexports.iter().map(|e| e.0.clone()));
+            for s in &ff.star_from {
+                if let Some(g) = ts::resolve(f, s, &w.code) {
+                    n.extend(names_of(w, &g, seen).into_iter().filter(|x| x != "default"));
+                }
+            }
+        }
+        n
+    }
+    for (f, c) in &w.file_comp {
+        let ff = &w.code[f];
+        let sym = |n: &str| format!("{f}::{n}");
+        for d in &ff.defs {
+            defines.entry(c.clone()).or_default().insert(sym(&d.name));
+        }
+        for (e, l) in &ff.exports {
+            exports.entry(c.clone()).or_default().insert(sym(e));
+            if e != l {
+                uf.union(&sym(e), &sym(l));
+            }
+        }
+        for (alias, orig, spec) in &ff.reexports {
+            exports.entry(c.clone()).or_default().insert(sym(alias));
+            if let Some(g) = ts::resolve(f, spec, &w.code) {
+                if w.file_comp.get(&g) == Some(c) && orig != "*" {
+                    uf.union(&sym(alias), &format!("{g}::{orig}"));
+                }
+            }
+        }
+        for s in &ff.star_from {
+            if let Some(g) = ts::resolve(f, s, &w.code) {
+                for n in names_of(w, &g, &mut BTreeSet::new()).into_iter().filter(|n| n != "default") {
+                    exports.entry(c.clone()).or_default().insert(sym(&n));
+                    if w.file_comp.get(&g) == Some(c) {
+                        uf.union(&sym(&n), &format!("{g}::{n}"));
+                    }
+                }
+            }
+        }
+    }
+    Symbols { uf, exports, defines }
+}
+
+fn finish(mut r: Report) -> Report {
+    r.diags.sort_by(|a, b| b.sev.cmp(&a.sev).then(a.code.cmp(&b.code)).then(a.at.cmp(&b.at)));
+    r
+}
+
+/// `exports: "boundary"`: index-file exports, or symbols imported by a file outside the component.
+fn boundary(w: &World, c: &str, sym: &str) -> bool {
+    let (f, n) = sym.split_once("::").unwrap_or((sym, ""));
+    if f.rsplit('/').next().map(|b| b.starts_with("index.")).unwrap_or(false) {
+        return true;
+    }
+    w.code
+        .iter()
+        .filter(|(g, _)| w.file_comp.get(*g).map(|o| o != c).unwrap_or(true))
+        .any(|(g, gf)| gf.imports.iter().any(|i| ts::resolve(g, &i.spec, &w.code).as_deref() == Some(f) && (i.star || i.names.iter().any(|x| x == n))))
+}
+
+/// Code fingerprint of a rule: hashes of its bound symbols (REFUTED tombstones die when this changes).
+pub fn rule_fp(w: &World, c: &str, id: &str) -> String {
+    let mut hs: Vec<String> = w
+        .bindings
+        .iter()
+        .filter_map(|b| match b {
+            Binding::ImplementsRule { comp, rule, sym, .. } if comp == c && rule == id => Some(sym.clone()),
+            _ => None,
+        })
+        .map(|s| {
+            let (f, n) = s.split_once("::").unwrap_or((&s, ""));
+            w.code.get(f).and_then(|ff| ff.defs.iter().find(|d| d.name == n)).map(|d| d.h.clone()).unwrap_or_default()
+        })
+        .collect();
+    hs.sort();
+    sha_hex(&[&hs.join(",")])[..8].to_string()
+}
+
+/// Tag-granular code dependencies compiled from facets: `Depends{subject, target: Comp(X)}` whose facet
+/// references an imported Tag owned by X (e.g. "calls the archive mutation through the transactional
+/// entry of Rooms"). This is the design-side stand-in for "imports the transactional entry".
+fn tag_depends(ir: &[(String, IrRow)], d: &Design) -> Vec<(String, String, String)> {
+    let mut out = vec![];
+    for f in d.compiled_facets() {
+        let Some((_, row)) = ir.iter().find(|(c, r)| *c == f.comp && r.key == f.key()) else { continue };
+        for fact in &row.facts {
+            if let Fact::Depends { subject, target: Target::Comp(x) } = fact {
+                for (n, o) in &f.refs {
+                    if o == x && subject == &f.comp {
+                        out.push((subject.clone(), x.clone(), n.clone()));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn base_ir(w: &World, base: &str) -> BTreeMap<(String, String), IrRow> {
+    let mut m = BTreeMap::new();
+    for c in w.design.comps() {
+        let text = if Path::new(base).is_dir() {
+            std::fs::read_to_string(Path::new(base).join(format!(".sigil/ir/{}.jsonl", c.name))).unwrap_or_default()
+        } else {
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(&w.root)
+                .arg("show")
+                .arg(format!("{base}:.sigil/ir/{}.jsonl", c.name))
+                .output()
+                .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+                .unwrap_or_default()
+        };
+        for l in text.lines().filter(|l| !l.trim().is_empty()) {
+            if let Ok(row) = serde_json::from_str::<IrRow>(l) {
+                m.insert((c.name.clone(), row.key.clone()), row);
+            }
+        }
+    }
+    m
+}

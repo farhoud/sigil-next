@@ -1,0 +1,256 @@
+//! Test harness: fixture copies, CLI runner, and the "agent" that compiles prose to facts via the real
+//! `sigil sync --pack` / `--apply` loop (the spike has no LLM, so a golden table plays the agent).
+#![allow(dead_code)]
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+pub struct Ws {
+    pub root: PathBuf,
+}
+
+pub fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap().flatten() {
+        let (p, q) = (e.path(), to.join(e.file_name()));
+        if p.is_dir() {
+            copy_dir(&p, &q)
+        } else {
+            std::fs::copy(&p, &q).unwrap();
+        }
+    }
+}
+
+pub fn fixture(name: &str, tag: &str) -> Ws {
+    let root = std::env::temp_dir().join(format!("sigil-spike-{}-{tag}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    copy_dir(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name), &root);
+    Ws { root }
+}
+
+pub fn empty_ws(tag: &str, name: &str) -> Ws {
+    let root = std::env::temp_dir().join(format!("sigil-spike-{}-{tag}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join(".sigil")).unwrap();
+    let ws = Ws { root };
+    ws.write(".sigil/config.json", &format!(r#"{{"sigilVersion":"0.9.0","workspace":{{"name":"{name}"}},"files":{{"include":["**/*.sigil"]}},"tools":{{}}}}"#));
+    ws
+}
+
+impl Ws {
+    pub fn write(&self, rel: &str, text: &str) {
+        let p = self.root.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+    pub fn read(&self, rel: &str) -> String {
+        std::fs::read_to_string(self.root.join(rel)).unwrap_or_default()
+    }
+    pub fn replace(&self, rel: &str, from: &str, to: &str) {
+        let t = self.read(rel);
+        assert!(t.contains(from), "`{from}` not found in {rel}");
+        self.write(rel, &t.replacen(from, to, 1));
+    }
+    pub fn run(&self, args: &[&str]) -> (i32, String, String) {
+        let o = Command::new(env!("CARGO_BIN_EXE_sigil")).args(args).arg("--root").arg(&self.root).stdin(Stdio::null()).output().unwrap();
+        (o.status.code().unwrap_or(-1), String::from_utf8_lossy(&o.stdout).into(), String::from_utf8_lossy(&o.stderr).into())
+    }
+    pub fn check(&self, extra: &[&str]) -> Chk {
+        let mut a = vec!["check", "--json"];
+        a.extend(extra);
+        let (code, out, err) = self.run(&a);
+        let v: Value = serde_json::from_str(&out).unwrap_or_else(|_| panic!("check output not JSON: {out} {err}"));
+        Chk { code, v }
+    }
+    pub fn config_components(&self, comps: Value) {
+        let mut v: Value = serde_json::from_str(&self.read(".sigil/config.json")).unwrap();
+        v["tools"]["sigil"] = json!({ "components": comps });
+        self.write(".sigil/config.json", &serde_json::to_string_pretty(&v).unwrap());
+    }
+    /// Run `sync --pack` / `--apply` rounds until every facet is compiled. Returns (rounds, fallbacks).
+    pub fn compile(&self, golden: &dyn Fn(&str, &str, &str) -> Option<Value>, bind: &dyn Fn(&str, &str, &[&str]) -> Option<String>) -> Stats {
+        let mut st = Stats::default();
+        for _ in 0..300 {
+            let (_, pack, _) = self.run(&["sync", "--pack"]);
+            st.max_pack_tokens = st.max_pack_tokens.max(pack.chars().count().div_ceil(4));
+            let id = pack.split_whitespace().nth(3).unwrap_or("").to_string();
+            let lines: Vec<&str> = pack.lines().collect();
+            let (mut items, mut facet_handles) = (vec![], 0);
+            for (i, l) in lines.iter().enumerate() {
+                let w: Vec<&str> = l.split_whitespace().collect();
+                if l.starts_with('f') && w.len() > 2 && w[0][1..].chars().all(|c| c.is_ascii_digit()) {
+                    facet_handles += 1;
+                    let (comp, key) = (w[1], w[2]);
+                    let contract = key.split(':').next().unwrap();
+                    let prose = lines.get(i + 1).copied().unwrap_or("");
+                    let (facts, unf) = match golden(comp, contract, prose) {
+                        Some(f) => (f, None),
+                        None => (json!([]), Some(if contract == "cases" { "illustrative_case" } else { "background_prose" })),
+                    };
+                    let mut it = json!({"handle": w[0], "facts": facts});
+                    if let Some(u) = unf {
+                        it["unformalized"] = json!(u);
+                    }
+                    items.push((it, comp.to_string(), prose.to_string()));
+                } else if l.starts_with('b') && l.contains(" bind tag ") {
+                    let tag = l.split('"').nth(1).unwrap_or("");
+                    let cands: Vec<&str> = l.split("-> ").nth(1).unwrap_or("").split(" (auto").next().unwrap_or("").split(" | ").collect();
+                    if let Some(sym) = bind(w[1], tag, &cands) {
+                        items.push((json!({"handle": w[0], "sym": sym}), w[1].into(), String::new()));
+                    }
+                }
+            }
+            if items.is_empty() {
+                break;
+            }
+            st.rounds += 1;
+            let payload = |its: &[Value]| json!({"pack_id": id, "items": its}).to_string();
+            let mut res = self.apply(&payload(&items.iter().map(|i| i.0.clone()).collect::<Vec<_>>()));
+            // The name-mention gate rejects `unformalized` constraints that name a component; the
+            // lazy-agent response is to launder a trivial Rule. Count these.
+            let rejected: Vec<String> =
+                res["rejected"].as_array().cloned().unwrap_or_default().iter().filter_map(|r| r[0].as_str().map(String::from)).collect();
+            if !rejected.is_empty() {
+                st.hollow_rejections += rejected.len();
+                let fix: Vec<Value> = items
+                    .iter()
+                    .filter(|i| rejected.contains(&i.0["handle"].as_str().unwrap().to_string()))
+                    .map(|i| json!({"handle": i.0["handle"], "facts": [{"Rule": {"id": format!("r_fb{:04}", st.fallbacks), "tag": "x", "summary": "fallback"}}]}))
+                    .collect();
+                st.fallbacks += fix.len();
+                res = self.apply(&payload(&fix));
+                assert!(res["rejected"].as_array().map(|a| a.is_empty()).unwrap_or(true), "fallback rejected: {res}");
+            }
+            if facet_handles == 0 {
+                break;
+            }
+        }
+        st
+    }
+    pub fn apply(&self, payload: &str) -> Value {
+        self.write(".sigil/cache/apply-input.json", payload);
+        let (_, out, err) = self.run(&["sync", "--apply", self.root.join(".sigil/cache/apply-input.json").to_str().unwrap()]);
+        serde_json::from_str(out.lines().last().unwrap_or("{}")).unwrap_or_else(|_| panic!("apply output: {out} {err}"))
+    }
+}
+
+#[derive(Default, Debug)]
+pub struct Stats {
+    pub rounds: usize,
+    pub fallbacks: usize,
+    pub hollow_rejections: usize,
+    pub max_pack_tokens: usize,
+}
+
+pub struct Chk {
+    pub code: i32,
+    pub v: Value,
+}
+
+impl Chk {
+    pub fn all(&self) -> Vec<(String, String, String, String)> {
+        self.v["diags"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| {
+                (d["sev"].as_str().unwrap().into(), d["code"].as_str().unwrap().into(), d["at"].as_str().unwrap().into(), d["msg"].as_str().unwrap().into())
+            })
+            .collect()
+    }
+    pub fn of(&self, code: &str) -> Vec<(String, String, String)> {
+        self.all().into_iter().filter(|d| d.1 == code).map(|d| (d.0, d.2, d.3)).collect()
+    }
+    pub fn errs_excluding_lint(&self) -> Vec<String> {
+        self.all().into_iter().filter(|d| d.0 == "Err" && !d.1.starts_with("SIGIL_")).map(|d| format!("{} {} {}", d.1, d.2, d.3)).collect()
+    }
+    pub fn rule(&self, id: &str) -> String {
+        self.v["rules"][id].as_str().unwrap_or("?").into()
+    }
+}
+
+fn dep(s: &str, t: &str) -> Value {
+    json!({"Depends": {"subject": s, "target": {"Comp": t}}})
+}
+fn forbid(s: &str, t: &str, by: &str) -> Value {
+    json!({"Forbids": {"subject": s, "target": {"Comp": t}, "declared_in": by}})
+}
+fn rule(id: &str, tag: &str) -> Value {
+    json!({"Rule": {"id": id, "tag": tag, "summary": id}})
+}
+
+/// The reference "compilation" of slotted prose to facts (what a competent agent would emit).
+pub fn slotted_golden(comp: &str, contract: &str, prose: &str) -> Option<Value> {
+    let p = |s: &str| prose.contains(s);
+    let allows = |s: &str, ts: &[&str]| -> Vec<Value> {
+        ts.iter().map(|t| json!({"Allows": {"subject": s, "target": {"Comp": t}, "declared_in": "Slotted"}})).collect()
+    };
+    let v = match (comp, contract) {
+        ("Booking", "constraints") if p("exclusion constraint") => vec![rule("r_exclusion", "exclusion constraint")],
+        ("Booking", "constraints") if p("Booking depends on Availability") => {
+            vec![dep("Booking", "Availability"), dep("Booking", "Rooms"), forbid("Availability", "Booking", "Booking"), forbid("Rooms", "Booking", "Booking")]
+        }
+        ("Booking", "constraints") if p("Booking depends on SharedKernel") => vec![dep("Booking", "SharedKernel")],
+        ("Booking", "logic") if p("transactional entry of Availability") => vec![dep("Booking", "Availability")],
+        ("Booking", "logic") if p("transactional entry of Rooms") => vec![dep("Booking", "Rooms")],
+        ("Availability", "constraints") if p("Availability depends on Rooms") => vec![dep("Availability", "Rooms"), dep("Availability", "SharedKernel")],
+        ("Availability", "constraints") if p("Only the room owner may add") => vec![rule("r_av_owner_edit", "weekly window")],
+        ("Availability", "constraints") if p("must not sweep") => vec![rule("r_av_no_sweep", "blackout")],
+        ("Calendar", "constraints") if p("Calendar depends on Booking") => {
+            vec![dep("Calendar", "Booking"), dep("Calendar", "Availability"), dep("Calendar", "Rooms"), dep("Calendar", "SharedKernel")]
+        }
+        ("Rooms", "constraints") if p("A *transactional entry* is a second entry") => vec![
+            json!({"OnlyImporter": {"of": {"Tag": {"comp": "Rooms", "tag": "transactional entry"}}, "allowed": ["Booking"], "declared_in": "Rooms"}}),
+            forbid("Rooms", "Booking", "Rooms"),
+        ],
+        ("Rooms", "constraints") if p("Rooms depends on Identity") => vec![dep("Rooms", "Identity")],
+        ("Slotted", "constraints") if p("Slotted must be one Next.js app") => vec![rule("r_slotted_modules", "module public entry")],
+        ("Slotted", "constraints") if p("The allowed module dependencies are exactly") => {
+            let mut v = [
+                allows("Booking", &["Availability", "Rooms", "SharedKernel"]),
+                allows("Availability", &["Rooms", "SharedKernel"]),
+                allows("Rooms", &["Identity", "SharedKernel"]),
+                allows("Calendar", &["Booking", "Availability", "Rooms", "SharedKernel"]),
+                allows("Identity", &["SharedKernel"]),
+            ]
+            .concat();
+            for m in ["Booking", "Availability", "Rooms", "Calendar", "Identity"] {
+                v.push(json!({"ClosedDeps": {"subject": m}}));
+            }
+            v.push(json!({"Acyclic": {"over": ["Identity", "Rooms", "Availability", "Booking", "Calendar"]}}));
+            v
+        }
+        ("Slotted", "constraints") if p("Slotted depends on Identity") => vec![dep("Slotted", "Identity"), dep("Slotted", "SharedKernel")],
+        ("Slotted", "constraints") if p("Only Booking may import the transactional entry") => vec![
+            json!({"OnlyImporter": {"of": {"Tag": {"comp": "Rooms", "tag": "transactional entry"}}, "allowed": ["Booking"], "declared_in": "Slotted"}}),
+            json!({"OnlyImporter": {"of": {"Tag": {"comp": "Availability", "tag": "transactional entry"}}, "allowed": ["Booking"], "declared_in": "Slotted"}}),
+        ],
+        // Injection helpers used by the integration tests.
+        ("Booking", "interface") if p("Booking authorizes against the signed-in user of Identity") => vec![dep("Booking", "Identity")],
+        ("Calendar", "interface") if p("Calendar reaches the archive mutation through the transactional entry of Rooms") => vec![dep("Calendar", "Rooms")],
+        _ => return None,
+    };
+    Some(json!(v))
+}
+
+/// Golden compile of the trimmed `slotted-implementation` design (5 compiled facets).
+pub fn impl_golden(comp: &str, contract: &str, prose: &str) -> Option<Value> {
+    let p = |s: &str| prose.contains(s);
+    Some(match (comp, contract) {
+        ("Booking", "interface") if p("*booking request*") => json!([{"Exposes": {"tag": "booking request"}}]),
+        ("Booking", "interface") if p("*range change*") => json!([{"Exposes": {"tag": "range change"}}]),
+        ("Booking", "constraints") if p("at most 7 days") => json!([rule("r_window", "booking request")]),
+        ("Rooms", "interface") if p("archived room mark") => json!([{"Exposes": {"tag": "archived room mark"}}]),
+        ("Rooms", "state") if p("archived room mark") => json!([{"Claim": {"tag": "archived room mark"}}]),
+        _ => return None,
+    })
+}
+
+/// Bind only `booking request` and `archived room mark`; `range change` is deliberately left unbound.
+pub fn impl_bind(_comp: &str, tag: &str, cands: &[&str]) -> Option<String> {
+    match tag {
+        "booking request" => cands.iter().find(|c| c.ends_with("::submitBookingRequest")).map(|s| s.to_string()),
+        "archived room mark" => cands.iter().find(|c| c.ends_with("::markRoomArchived")).map(|s| s.to_string()),
+        _ => None,
+    }
+}

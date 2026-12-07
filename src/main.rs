@@ -1,0 +1,139 @@
+use sigil::{brief, kernel, map, sync, Sev};
+use std::io::{IsTerminal, Read};
+use std::path::PathBuf;
+use std::process::exit;
+
+struct Args(Vec<String>);
+impl Args {
+    fn flag(&self, f: &str) -> bool {
+        self.0.iter().any(|a| a == f)
+    }
+    fn val(&self, f: &str) -> Option<String> {
+        self.0.iter().position(|a| a == f).and_then(|i| self.0.get(i + 1)).cloned()
+    }
+    /// Positional args: everything that is neither a `--flag` nor the value of a value-taking flag.
+    fn pos(&self) -> Vec<String> {
+        const WITH_VAL: [&str; 8] = ["--root", "--base", "--scope", "--component", "--kind", "--text", "--apply", "--files"];
+        let mut out = vec![];
+        let mut skip = false;
+        for a in &self.0 {
+            if skip {
+                skip = false;
+            } else if WITH_VAL.contains(&a.as_str()) {
+                skip = true;
+            } else if !a.starts_with("--") {
+                out.push(a.clone());
+            }
+        }
+        out
+    }
+}
+
+fn die(m: &str) -> ! {
+    eprintln!("error: {m}");
+    exit(2)
+}
+
+fn main() {
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    let Some(cmd) = argv.first().cloned() else { die("usage: sigil <map|ratchet|check|sync|answer|brief> ...") };
+    let a = Args(argv[1..].to_vec());
+    let root = PathBuf::from(a.val("--root").unwrap_or_else(|| ".".into()));
+    match cmd.as_str() {
+        "map" => {
+            let p = a.pos();
+            let r = p.first().map(PathBuf::from).unwrap_or(root.clone());
+            let (dir, only) = if r.is_file() { (r.parent().unwrap().to_path_buf(), r.file_name().map(|f| f.to_string_lossy().to_string())) } else { (r, None) };
+            print!("{}", map::map(&dir, only.as_deref()).render());
+        }
+        "ratchet" => {
+            let p = a.pos();
+            let (Some(c), Some(scope)) = (p.first(), a.val("--scope")) else { die("usage: sigil ratchet <Comp> --scope <glob> [--tighten]") };
+            match map::ratchet(&root, c, &scope, a.flag("--tighten")) {
+                Ok(f) => println!("ratchet {c}: froze {} export(s), {} import edge(s); dropped {}", f.exports, f.imports, f.dropped),
+                Err(e) => die(&e),
+            }
+        }
+        "check" => {
+            let w = kernel::World::load(&root).unwrap_or_else(|e| die(&e));
+            let o = kernel::Opts {
+                design_only: a.flag("--design-only"),
+                strict: a.flag("--strict"),
+                gate: a.flag("--gate"),
+                base: a.val("--base"),
+                literal_uses: a.flag("--literal-uses"),
+            };
+            if o.gate && o.base.is_none() {
+                die("--gate requires --base <dir-or-ref>");
+            }
+            let mut r = kernel::check(&w, &o);
+            if let Some(c) = a.val("--component") {
+                r.diags.retain(|d| d.at.starts_with(&c));
+            }
+            if a.flag("--json") {
+                println!("{}", serde_json::json!({"diags": r.diags, "rules": r.rules}));
+            } else {
+                for d in &r.diags {
+                    println!("{:<5} {:<22} {:<28} {}", format!("{:?}", d.sev), d.code, d.at, d.msg);
+                }
+                println!(
+                    "summary: {} error(s), {} warning(s), {} info | rules: {} proven, {} open, {} unrun, {} refuted, {} conflict",
+                    r.count(Sev::Err),
+                    r.count(Sev::Warn),
+                    r.count(Sev::Info),
+                    r.status_count("Proven"),
+                    r.status_count("Open"),
+                    r.status_count("Unrun"),
+                    r.status_count("Refuted"),
+                    r.status_count("Conflict")
+                );
+            }
+            exit(if r.count(Sev::Err) > 0 { 1 } else { 0 });
+        }
+        "sync" => {
+            if a.flag("--pack") {
+                let p = sync::pack(&root, a.val("--component").as_deref()).unwrap_or_else(|e| die(&e));
+                print!("{}", p.text);
+            } else if let Some(f) = a.val("--apply") {
+                let mut input = String::new();
+                if f == "-" {
+                    std::io::stdin().read_to_string(&mut input).ok();
+                } else {
+                    input = std::fs::read_to_string(&f).unwrap_or_else(|e| die(&e.to_string()));
+                }
+                let r = sync::apply(&root, &input).unwrap_or_else(|e| die(&e));
+                println!("{}", r.to_json());
+                exit(if r.rejected.is_empty() && r.stale.is_empty() { 0 } else { 1 });
+            } else {
+                die("usage: sigil sync --pack | --apply <file|->")
+            }
+        }
+        "answer" => {
+            let p = a.pos();
+            let (Some(c), Some(ch), Some(k)) = (p.first(), p.get(1), a.val("--kind")) else {
+                die("usage: sigil answer <Comp> <challenge> --kind DEFENDED|FIXED|ACCEPTED-RISK|REFUTED [--text ..]")
+            };
+            let tty = std::io::stdin().is_terminal();
+            let origin = if tty { brief::Origin::Tty(std::env::var("USER").unwrap_or("human".into())) } else { brief::Origin::Agent };
+            let text = a.val("--text").unwrap_or_else(|| {
+                let mut l = String::new();
+                if tty {
+                    std::io::stdin().read_line(&mut l).ok();
+                }
+                l.trim().to_string()
+            });
+            match brief::record_answer(&root, c, ch, &k, &text, origin) {
+                Ok((_, stamped)) => {
+                    println!("recorded{}", if stamped { " (flagged STAMPED: <40 chars or cites no identifier of the challenged code)" } else { "" })
+                }
+                Err(e) => die(&e),
+            }
+        }
+        "brief" => {
+            let w = kernel::World::load(&root).unwrap_or_else(|e| die(&e));
+            let files = a.val("--files").map(|f| f.split(',').map(String::from).collect()).unwrap_or_default();
+            print!("{}", brief::brief(&w, &brief::BriefOpts { comp: a.val("--component"), files, base: a.val("--base") }));
+        }
+        _ => die("unknown command"),
+    }
+}
