@@ -264,3 +264,52 @@ fn overlong_lone_tag_formats_successfully() {
     let (code, out, _) = fmt(&ws, &["--check"]);
     assert_eq!(code, 0, "{out}");
 }
+
+#[test]
+fn a_width_error_in_an_unselected_file_does_not_block_a_targeted_batch() {
+    let ws = empty("subset-width");
+    ws.write("a.sigil", &A_OK.replace("component A", "component A2").replace("A keeps", "A2 keeps").replace("A offers", "A2 offers"));
+    ws.write("b.sigil", B_RAGGED);
+    let long = "word ".repeat(30);
+    ws.write("c.sigil", &format!("component C {{\n  goal {{\n    C keeps {long}things.\n  }}\n  interface {{\n    C offers a *gadget*.\n  }}\n}}\n"));
+    let c = ws.read("c.sigil");
+    let (code, out, err) = fmt(&ws, &["b.sigil"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.contains("formatted b.sigil"), "{out}");
+    assert_eq!(ws.read("c.sigil"), c, "an unselected file was rewritten");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_write_restores_earlier_files_and_leaves_no_temp_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let ws = empty("write-fail");
+    ws.write("a.sigil", &B_RAGGED.replace("component B", "component A").replace("B keeps", "A keeps").replace("B offers", "A offers"));
+    ws.write(
+        "sub/z.sigil",
+        &B_RAGGED.replace("component B", "component Z").replace("B keeps", "Z keeps").replace("B offers", "Z offers").replace("*widget*", "*gizmo*"),
+    );
+    let (a, z) = (ws.read("a.sigil"), ws.read("sub/z.sigil"));
+    let dir = ws.root.join("sub");
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let probe = std::fs::write(dir.join(".probe"), "x");
+    if probe.is_ok() {
+        // Running with privileges that ignore directory modes (e.g. root): the failure cannot be provoked.
+        let _ = std::fs::remove_file(dir.join(".probe"));
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        return;
+    }
+    let (code, out, err) = fmt(&ws, &[]);
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(code, 1, "{out}{err}");
+    assert!(err.contains("sub/z.sigil") && !err.contains("could not restore"), "{err}");
+    assert_eq!(ws.read("a.sigil"), a, "the earlier file was not restored");
+    assert_eq!(ws.read("sub/z.sigil"), z, "the failing file changed");
+    let stray: Vec<_> = std::fs::read_dir(&ws.root)
+        .unwrap()
+        .chain(std::fs::read_dir(&dir).unwrap())
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().contains("sigil-fmt-tmp"))
+        .collect();
+    assert!(stray.is_empty(), "{stray:?}");
+}

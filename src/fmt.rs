@@ -141,6 +141,22 @@ fn blocks(d: &Diagnostic) -> bool {
     matches!(d.severity, Severity::Error) && d.code != LINE_TOO_LONG && !is_conventions_error(d)
 }
 
+/// Replace `path` with `bytes` through a sibling temp file and a rename, so a failed write never
+/// truncates the original. The original's permissions carry over.
+fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let temp = path.with_file_name(format!(".{name}.sigil-fmt-tmp"));
+    let result = (|| {
+        std::fs::write(&temp, bytes)?;
+        std::fs::set_permissions(&temp, std::fs::metadata(path)?.permissions())?;
+        std::fs::rename(&temp, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    result
+}
+
 fn failed(selected: Vec<String>, diagnostics: Vec<Diagnostic>, check: bool) -> Report {
     Report {
         command: "fmt",
@@ -188,7 +204,7 @@ pub fn run(root: &Path, cwd: &Path, paths: &[String], check: bool) -> Result<Rep
     } else {
         resolved.diagnostics.clone()
     };
-    if diagnostics.iter().any(|d| matches!(d.severity, Severity::Error) && !is_conventions_error(d)) {
+    if diagnostics.iter().any(blocks) {
         return Ok(failed(selected, diagnostics, check));
     }
 
@@ -198,11 +214,14 @@ pub fn run(root: &Path, cwd: &Path, paths: &[String], check: bool) -> Result<Rep
         for (p, s) in &changed {
             let path = root.join(p);
             let prior = std::fs::read(&path).map_err(|e| FmtError::Runtime(format!("{}: {e}", path.display())))?;
-            if let Err(e) = std::fs::write(&path, s) {
-                for (q, bytes) in &written {
-                    let _ = std::fs::write(q, bytes);
+            if let Err(e) = write_atomic(&path, s.as_bytes()) {
+                let failures: Vec<String> =
+                    written.iter().filter_map(|(q, bytes)| write_atomic(q, bytes).err().map(|e| format!("{}: {e}", q.display()))).collect();
+                let mut message = format!("{}: {e}", path.display());
+                if !failures.is_empty() {
+                    message.push_str(&format!("; could not restore {}", failures.join(", ")));
                 }
-                return Err(FmtError::Runtime(format!("{}: {e}", path.display())));
+                return Err(FmtError::Runtime(message));
             }
             written.push((path, prior));
         }
