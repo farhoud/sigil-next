@@ -29,6 +29,7 @@ This crate is upstream Sigil's `packages/core`, vendored for Sigil v2.
 One entry per edited vendored assertion or behavior change. Each edit carries a `// v2: <upgrade>` comment.
 
 - `tests/untagged_facets.rs` `goal_and_decisions_are_exempt_while_every_operational_facet_warns`: expected warning lines `[7, 11, 15, 19, 24, 27]` become `[24, 27]`. Upgrade: **case-insensitive matching** (R8). The fixture's group tag `Record` now matches lowercase "record", so four facets resolve a reference and no longer warn.
+- `tests/format.rs` `an_unformattable_multiword_reference_suppresses_the_width_repair`: the resolved diagnostics expected `["SIGIL_UNFORMATTABLE_LINE"]` become `[]`. Upgrade: **lone-unit width exemption** (R14, KTD8). A line whose only content is one layout atom holding a protected unit raises no width diagnostic; `src/language/width.rs` (seam S5) now takes that decision from `v2::atoms`. The `format_document` assertions are unchanged and still hold.
 
 (remaining entries filled in by U9)
 

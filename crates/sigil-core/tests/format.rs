@@ -120,7 +120,8 @@ fn an_unformattable_multiword_reference_suppresses_the_width_repair() {
         .iter()
         .map(|d| d.code.as_str())
         .collect();
-    assert_eq!(codes, ["SIGIL_UNFORMATTABLE_LINE"]);
+    // v2: lone-unit width exemption (R14) — the lone overlong reference no longer raises a width diagnostic.
+    assert_eq!(codes, Vec::<&str>::new());
     let result = format_document(&files, "c.sigil");
     assert!(result.formatted_source.is_none());
     assert!(!result.changed);
