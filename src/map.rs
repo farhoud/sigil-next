@@ -1,10 +1,12 @@
 //! Zero-LLM Day-1 brownfield X-Ray (`sigil map`) and the one-way export/import ratchet (`sigil ratchet`).
 use crate::config::{self};
 use crate::kernel::{self, Graph, World};
+use crate::lock;
 use crate::store::Store;
 use crate::ts::{self, FileFacts};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::time::Duration;
 
 pub struct MapRow {
     pub file: String,
@@ -86,6 +88,11 @@ pub struct Frozen {
 /// `sigil ratchet <Comp> --scope <glob> [--tighten]`: freeze today's debt into `.sigil/ratchet.lock`.
 /// A second freeze is refused (it would legitimize new debt); `--tighten` only ever removes entries.
 pub fn ratchet(root: &Path, comp: &str, scope: &str, tighten: bool) -> Result<Frozen, String> {
+    ratchet_wait(root, comp, scope, tighten, lock::DEFAULT_WAIT)
+}
+
+pub fn ratchet_wait(root: &Path, comp: &str, scope: &str, tighten: bool, wait: Duration) -> Result<Frozen, String> {
+    let _lock = lock::acquire(root, wait)?;
     let cp = root.join(".sigil/config.json");
     let mut v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&cp).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
     let tools = v.as_object_mut().ok_or("config")?.entry("tools").or_insert(serde_json::json!({}));
@@ -100,7 +107,7 @@ pub fn ratchet(root: &Path, comp: &str, scope: &str, tighten: bool) -> Result<Fr
         .or_insert(serde_json::json!({}));
     if comps.get(comp).is_none() {
         comps[comp] = serde_json::json!({"scope": [scope], "strict": "ratchet"});
-        std::fs::write(&cp, serde_json::to_string_pretty(&v).unwrap() + "\n").map_err(|e| e.to_string())?;
+        crate::store::write_atomic(&cp, serde_json::to_string_pretty(&v).unwrap() + "\n").map_err(|e| e.to_string())?;
     }
     let w = World::load(root)?;
     if !w.managed(comp) {

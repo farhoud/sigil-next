@@ -6,6 +6,7 @@ pub mod design;
 pub mod evidence;
 pub mod fmt;
 pub mod kernel;
+pub mod lock;
 pub mod map;
 pub mod store;
 pub mod sync;

@@ -1,7 +1,11 @@
-use sigil::{brief, fmt, kernel, map, sync, Sev};
+use sigil::{brief, fmt, kernel, lock, map, sync, Sev};
 use std::io::{IsTerminal, Read};
 use std::path::PathBuf;
 use std::process::exit;
+use std::time::Duration;
+
+/// How long a writer waits for the workspace write lock before exiting 2 with "workspace busy" (R14).
+const LOCK_WAIT: Duration = lock::DEFAULT_WAIT;
 
 struct Args(Vec<String>);
 impl Args {
@@ -49,7 +53,7 @@ fn main() {
         "ratchet" => {
             let p = a.pos();
             let (Some(c), Some(scope)) = (p.first(), a.val("--scope")) else { die("usage: sigil ratchet <Comp> --scope <glob> [--tighten]") };
-            match map::ratchet(&root, c, &scope, a.flag("--tighten")) {
+            match map::ratchet_wait(&root, c, &scope, a.flag("--tighten"), LOCK_WAIT) {
                 Ok(f) => println!("ratchet {c}: froze {} export(s), {} import edge(s); dropped {}", f.exports, f.imports, f.dropped),
                 Err(e) => die(&e),
             }
@@ -79,7 +83,7 @@ fn main() {
         }
         "sync" => {
             if a.flag("--pack") {
-                let p = sync::pack(&root, a.val("--component").as_deref()).unwrap_or_else(|e| die(&e));
+                let p = sync::pack_wait(&root, a.val("--component").as_deref(), LOCK_WAIT).unwrap_or_else(|e| die(&e));
                 print!("{}", p.text);
             } else if let Some(f) = a.val("--apply") {
                 let mut input = String::new();
@@ -88,7 +92,7 @@ fn main() {
                 } else {
                     input = std::fs::read_to_string(&f).unwrap_or_else(|e| die(&e.to_string()));
                 }
-                let r = sync::apply(&root, &input).unwrap_or_else(|e| die(&e));
+                let r = sync::apply_wait(&root, &input, LOCK_WAIT).unwrap_or_else(|e| die(&e));
                 println!("{}", r.to_json());
                 exit(if r.rejected.is_empty() && r.stale.is_empty() { 0 } else { 1 });
             } else {
@@ -109,7 +113,7 @@ fn main() {
                 }
                 l.trim().to_string()
             });
-            match brief::record_answer_with_base(&root, c, ch, &k, &text, origin, a.val("--base").as_deref()) {
+            match brief::record_answer_wait(&root, c, ch, &k, &text, origin, a.val("--base").as_deref(), LOCK_WAIT) {
                 Ok((_, stamped)) => {
                     println!("recorded{}", if stamped { " (flagged STAMPED: <40 chars or cites no identifier of the challenged code)" } else { "" })
                 }

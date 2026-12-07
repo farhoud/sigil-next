@@ -208,6 +208,22 @@ pub fn record_answer_with_base(
     origin: Origin,
     base: Option<&str>,
 ) -> Result<(Answer, bool), String> {
+    record_answer_wait(root, comp, challenge, kind, text, origin, base, crate::lock::DEFAULT_WAIT)
+}
+
+/// `record_answer_with_base` with an explicit write-lock wait (the lock is taken before anything is read or written).
+#[allow(clippy::too_many_arguments)]
+pub fn record_answer_wait(
+    root: &Path,
+    comp: &str,
+    challenge: &str,
+    kind: &str,
+    text: &str,
+    origin: Origin,
+    base: Option<&str>,
+    wait: std::time::Duration,
+) -> Result<(Answer, bool), String> {
+    let _lock = crate::lock::acquire(root, wait)?;
     let Origin::Tty(user) = origin else {
         return Err("AgentOriginRejected: `sigil answer` requires a real TTY; agent-origin answers never clear ChallengeOpen".into());
     };

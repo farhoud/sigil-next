@@ -1,11 +1,13 @@
 //! Single-shot `sigil sync`: deterministic pre-compile + AST-identical rename auto-heal (0 LLM calls),
 //! a `<4K`-token HandleMap pack, and a per-item atomic, TOCTOU-checked apply.
 use crate::kernel::{anchor_fp, resolve_symbol, World};
+use crate::lock;
 use crate::store::{self, read_jsonl, write_jsonl, Binding, Fact, IrRow, Store};
 use crate::{est_tokens, sha_hex};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::time::Duration;
 
 pub const BUDGET: usize = 3800;
 
@@ -98,7 +100,14 @@ fn snap_files(w: &World, syms: &[String]) -> String {
     sha_hex(&[&parts.join("|")])[..16].to_string()
 }
 
+/// `sync --pack` with the default lock wait (`heal()` rewrites bindings, so a pack is a writer).
 pub fn pack(root: &Path, only: Option<&str>) -> Result<Pack, String> {
+    pack_wait(root, only, lock::DEFAULT_WAIT)
+}
+
+/// Takes the workspace write lock first and holds it through load, heal and the pack-file write.
+pub fn pack_wait(root: &Path, only: Option<&str>, wait: Duration) -> Result<Pack, String> {
+    let _lock = lock::acquire(root, wait)?;
     let w0 = World::load(root)?;
     let healed = heal(root, &w0);
     let w = if healed > 0 { World::load(root)? } else { w0 };
@@ -151,9 +160,8 @@ pub fn pack(root: &Path, only: Option<&str>) -> Result<Pack, String> {
     let id = sha_hex(&[&serde_json::to_string(&handles).unwrap()])[..8].to_string();
     let head = format!("sigil sync pack {id} | handles {used} | healed {healed} | remaining {remaining} (re-run --pack after --apply)\n");
     let tail = "apply: {\"pack_id\":ID,\"items\":[{\"handle\":\"f1\",\"facts\":[..]|\"unformalized\":\"background_prose|illustrative_case|non_import_ops\"},{\"handle\":\"b1\",\"sym\":\"file::name\"},{\"new\":\"Anchor|Probe|TestedBy|ImplementsRule\",..}]}\n";
-    let p = root.join(".sigil/cache/packs");
-    std::fs::create_dir_all(&p).map_err(|e| e.to_string())?;
-    std::fs::write(p.join(format!("{id}.json")), serde_json::to_string(&json!({"pack_id": id, "handles": handles})).unwrap()).map_err(|e| e.to_string())?;
+    let pack_file = root.join(format!(".sigil/cache/packs/{id}.json"));
+    store::write_atomic(&pack_file, serde_json::to_string(&json!({"pack_id": id, "handles": handles})).unwrap()).map_err(|e| e.to_string())?;
     Ok(Pack { id: id.clone(), text: head + &text + tail, healed, remaining })
 }
 
@@ -178,6 +186,13 @@ fn upsert<T: serde::Serialize + serde::de::DeserializeOwned + Clone>(
 
 /// Each item is validated against the CURRENT disk state and committed atomically on its own.
 pub fn apply(root: &Path, input: &str) -> Result<Applied, String> {
+    apply_wait(root, input, lock::DEFAULT_WAIT)
+}
+
+/// Takes the workspace write lock first; the pack file and `World` are read after acquiring, so handles that another
+/// writer invalidated while this one waited come back as `PackStale`.
+pub fn apply_wait(root: &Path, input: &str, wait: Duration) -> Result<Applied, String> {
+    let _lock = lock::acquire(root, wait)?;
     let v: Value = serde_json::from_str(input).map_err(|e| format!("apply input: {e}"))?;
     let id = v["pack_id"].as_str().unwrap_or("");
     let packf: Value =

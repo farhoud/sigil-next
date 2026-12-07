@@ -178,14 +178,28 @@ pub fn read_jsonl<T: DeserializeOwned>(p: &Path) -> (Vec<T>, Vec<String>) {
     (rows.into_iter().map(|r| r.1).collect(), errs.into_iter().map(|(l, e)| format!("{}:{l}: {e}", p.display())).collect())
 }
 
-/// Sorted JSONL, written to a temp file then renamed (atomic per file).
+/// Replace `p` with `bytes` through a process-unique sibling temp file and a rename, so a lock-free reader sees the
+/// old file or the new one, never a torn file. The one write path for everything under `.sigil/` that a writer
+/// changes (JSONL rows, `ratchet.lock`, `config.json`, packs); the temp name never ends in `.jsonl`, so a leftover
+/// from a killed writer is not read as a state file.
+pub fn write_atomic(p: &Path, bytes: impl AsRef<[u8]>) -> std::io::Result<()> {
+    if let Some(dir) = p.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let tmp = p.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
+    let res = std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, p));
+    if res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    res
+}
+
+/// Sorted JSONL, written through `write_atomic`.
 pub fn write_jsonl<T: Serialize>(p: &Path, rows: &[T]) -> std::io::Result<()> {
     let mut lines: Vec<String> = rows.iter().map(|r| serde_json::to_string(r).unwrap()).collect();
     lines.sort();
-    std::fs::create_dir_all(p.parent().unwrap())?;
-    let tmp = p.with_extension("jsonl.tmp");
-    std::fs::write(&tmp, lines.join("\n") + if lines.is_empty() { "" } else { "\n" })?;
-    std::fs::rename(tmp, p)
+    write_atomic(p, lines.join("\n") + if lines.is_empty() { "" } else { "\n" })
 }
 
 impl Store {
@@ -235,8 +249,7 @@ impl Store {
         std::fs::read_to_string(self.root.join(".sigil/ratchet.lock")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
     }
     pub fn write_ratchet(&self, r: &BTreeMap<String, RatchetEntry>) -> std::io::Result<()> {
-        std::fs::create_dir_all(self.root.join(".sigil"))?;
-        std::fs::write(self.root.join(".sigil/ratchet.lock"), serde_json::to_string_pretty(r).unwrap() + "\n")
+        write_atomic(&self.root.join(".sigil/ratchet.lock"), serde_json::to_string_pretty(r).unwrap() + "\n")
     }
     pub fn proofs(&self) -> BTreeMap<String, Proof> {
         let v: serde_json::Value =
