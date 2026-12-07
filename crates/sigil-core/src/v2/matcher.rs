@@ -274,13 +274,13 @@ fn try_entry(
             return;
         }
     }
-    let start = span[0].span.start;
-    let Some(start) = start.checked_sub(entry.prefix.len()) else {
-        return;
-    };
-    if !text[start..].starts_with(&entry.prefix) {
+    // A suffix match on the text before the first token guarantees `start` is a char boundary
+    // (slicing at `token start - prefix.len()` could land inside a multi-byte character).
+    let first = span[0].span.start;
+    if !text[..first].ends_with(&entry.prefix) {
         return;
     }
+    let start = first - entry.prefix.len();
     for (index, variant) in entry.variants.iter().enumerate() {
         let Some(used) = fold_prefix(&text[last.span.start..], variant, exact) else {
             continue;

@@ -247,6 +247,21 @@ fn leading_and_trailing_symbols_in_a_tag_must_match() {
 }
 
 #[test]
+fn a_prefixed_tag_after_a_multibyte_character_is_a_plain_non_match_not_a_panic() {
+    // The prefix is subtracted in bytes from the token start, which can land inside a multi-byte character.
+    nothing(&[".NET"], "says \u{201c}NET\u{201d} loudly");
+    nothing(&[".NET"], "use \u{2014}NET here");
+    nothing(&["#tag"], "an \u{2026}tag follows");
+    nothing(&["@user"], "\u{201c}user\u{201d}");
+    only(
+        &[".NET"],
+        "says \u{201c}.NET\u{201d} loudly",
+        ".NET",
+        ".NET",
+    );
+}
+
+#[test]
 fn a_tag_without_word_characters_matches_as_a_literal_string() {
     only(&["++"], "a ++ b", "++", "++");
     nothing(&["++"], "a + b");
