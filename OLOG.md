@@ -12,6 +12,7 @@ This Olog defines the exact, empirically validated mathematical model of Sigil v
 
 - **Honest Scope:** Verifies **architecture + test linkage + human ownership** (empirical testing on real 7-file `slotted` showed ~9% of facets formalize into relational architecture facts; the rest are domain behavior verified via linked executable tests and human review).
 - **Vocabulary vs Code Dependency Split:** Sigil 0.9.0 `@import` (`uses`) is strictly separated from explicit code dependency (`Depends` / `Imports { comp, tag }`), eliminating false positives on valid multi-component designs.
+- **Dialect, Not Compatibility Claim:** The authored language is Sigil 0.9.0 grammar with v2 tag-resolution and formatting semantics (multi-line tags, final-token plural/possessive inflection, case-insensitive matching with ALL-CAPS acronyms exact, widened `*Tag*` delimiters, and a workspace-wide component-name guard). A file valid under 0.9 can gain references or gain errors (duplicate-by-case definitions, widened-delimiter collisions); no mode reproduces upstream 0.9.0 tag semantics.
 - **Explicit Non-Committing Boundary:** `goal` and `decisions` prose paragraphs sit outside compilation (`IrStale` never fires on them); `decisions` Concept Tag groups enter only to validate `Waives` and select tag-linked rationale in `sigil brief`.
 - **Human Ownership First:** Behavioral verification uses a **Belnap 2-bit polarity** (`Proven` exclusively from fresh executable tests; durable `Refuted` tombstones from failing tests or human answers) — never fake green LLM `Inferred` badges.
 
