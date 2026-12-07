@@ -2,6 +2,12 @@
 //! importability, name collisions, and bare references.
 //! Ported from the TypeScript resolver it replaced.
 //!
+//! Modified for Sigil v2 (Apache-2.0 section 4): Tag identity is the
+//! whitespace-normalized, case-folded `identity_key`, every vocabulary is
+//! matched together with the workspace-wide declared component names (the
+//! single-token guard), and import selections resolve to the provider's Tag by
+//! key. Component names are never folded. Display names stay as authored.
+//!
 //! The resolved model is keyed by position, not by id: a component is an index
 //! into `ResolvedWorkspace::components`, a Tag is a `TagRef`, and a Facet is a
 //! `FacetPos` within its component.
@@ -9,12 +15,15 @@ use super::{
     diagnostics::{Location, diagnostic, order_diagnostics},
     parse::{Component, Document, Facet, Group, Span, parse_document},
     path::{normalize_import_path, normalize_path},
-    tags::match_tag_references,
     width::prose_width_diagnostics,
     workspace::Workspace,
 };
 use crate::types::{Diagnostic, RelatedLocation};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use crate::v2::{
+    identity::identity_key,
+    matcher::{Vocabulary, match_references},
+};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// A Facet's position inside its component: section index, then unit index.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -176,6 +185,15 @@ impl ResolvedWorkspace {
     pub fn facet(&self, component: &ResolvedComponent, pos: FacetPos) -> &Facet {
         &self.declaration(component).sections[pos.section].units[pos.unit]
     }
+
+    /// The provider's authored (display) name of a selection's resolved Tag.
+    ///
+    /// Identity that feeds a facet `sha` reads this, not the selection's own
+    /// spelling, so `import { Room }` and `import { room }` hash identically.
+    pub fn provider_tag_name(&self, selection: &ResolvedImportName) -> Option<&str> {
+        let tag = selection.tag?;
+        Some(self.components[tag.component].tags[tag.tag].name.as_str())
+    }
 }
 
 impl From<&Workspace> for ResolvedWorkspace {
@@ -304,29 +322,30 @@ impl State<'_> {
         &self.documents[c.file].components[c.index]
     }
 
-    /// The accessible vocabulary of one component, given the selections of its file.
+    /// The accessible vocabulary of one component, given the selections of its file,
+    /// grouped by identity key.
     fn set_vocabulary(
         &mut self,
         component: usize,
         selections: &BTreeMap<String, Vec<SelectionRef>>,
     ) {
-        let locals: BTreeMap<&str, usize> = self.components[component]
+        let locals: BTreeMap<String, usize> = self.components[component]
             .tags
             .iter()
             .enumerate()
-            .map(|(i, t)| (t.name.as_str(), i))
+            .map(|(i, t)| (identity_key(&t.name), i))
             .collect();
-        let mut names: Vec<String> = locals.keys().map(|n| n.to_string()).collect();
-        names.extend(selections.keys().cloned());
-        names.sort();
-        names.dedup();
+        let mut keys: Vec<String> = locals.keys().cloned().collect();
+        keys.extend(selections.keys().cloned());
+        keys.sort();
+        keys.dedup();
         let file_path = self.path(self.components[component].file).to_owned();
         let component_name = self.components[component].name.clone();
         let mut accessible = Vec::new();
         let mut conflicts: Vec<(String, Vec<(String, Span)>)> = Vec::new();
-        for name in names {
-            let local = locals.get(name.as_str()).copied();
-            let selected: &[SelectionRef] = selections.get(&name).map_or(&[], |v| v.as_slice());
+        for key in keys {
+            let local = locals.get(&key).copied();
+            let selected: &[SelectionRef] = selections.get(&key).map_or(&[], |v| v.as_slice());
             // Invalid headings are evidence, not declarations. Duplicate inline definitions
             // are ambiguous local declarations and cannot be rescued by another heading.
             let local_declaration =
@@ -346,7 +365,7 @@ impl State<'_> {
                         self.imports[s.import].names[s.name].range,
                     )
                 }));
-                conflicts.push((name.clone(), places));
+                conflicts.push((local_tag.name.clone(), places));
                 for s in selected {
                     self.imports[s.import].names[s.name]
                         .ambiguous_in
@@ -374,6 +393,11 @@ impl State<'_> {
                                 == NameStatus::Resolved
                     }
                 };
+            // The display name is the local Tag's authored name, else the provider's.
+            let first = candidates[0];
+            let name = self.components[first.component].tags[first.tag]
+                .name
+                .clone();
             accessible.push(AccessibleTag {
                 name,
                 status: if resolved {
@@ -401,12 +425,13 @@ impl State<'_> {
     }
 }
 
-/// Names that a component's interface makes importable.
+/// Identity keys of the Tags that a component's interface makes importable.
 fn interface_tag_names(
     component: &ResolvedComponent,
     declaration: &Component,
     source: &super::text::SourceText,
     accessible_names: &[String],
+    component_names: &[String],
 ) -> HashSet<String> {
     let mut names = HashSet::new();
     let mut local_names = HashSet::new();
@@ -414,24 +439,27 @@ fn interface_tag_names(
         if tag.status != TagStatus::Resolved {
             continue;
         }
-        local_names.insert(tag.name.as_str());
+        let key = identity_key(&tag.name);
+        local_names.insert(key.clone());
         if tag
             .introductions
             .iter()
             .any(|i| i.section == "interface" && i.valid && i.complete)
         {
-            names.insert(tag.name.clone());
+            names.insert(key);
         }
     }
+    let vocabulary = Vocabulary::new(accessible_names, component_names);
     // Local names win over a same-named import, so prose evidence applies to them.
     for section in &declaration.sections {
         if section.name != "interface" || !section.known {
             continue;
         }
         for facet in &section.units {
-            for m in match_tag_references(source, &facet.eligible, accessible_names) {
-                if local_names.contains(m.name.as_str()) {
-                    names.insert(m.name);
+            for m in match_references(&vocabulary, source, &facet.eligible) {
+                let key = identity_key(&m.name);
+                if local_names.contains(&key) {
+                    names.insert(key);
                 }
             }
         }
@@ -466,6 +494,13 @@ pub fn resolve(workspace: &Workspace, documents: Vec<Document>) -> ResolvedWorks
             });
         }
     }
+    // Every declared component name, valid or not, in any file: the single-token guard.
+    let declared_component_names: Vec<String> = components
+        .iter()
+        .map(|c| c.name.clone())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
     let mut component_names: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for (i, c) in components.iter().enumerate() {
         component_names.entry(c.name.clone()).or_default().push(i);
@@ -497,10 +532,15 @@ pub fn resolve(workspace: &Workspace, documents: Vec<Document>) -> ResolvedWorks
         let (file, index) = (components[ci].file, components[ci].index);
         let mut buckets: BTreeMap<String, Vec<Introduction>> = BTreeMap::new();
         for intro in introductions(&documents[file].components[index]) {
-            buckets.entry(intro.name.clone()).or_default().push(intro);
+            buckets
+                .entry(identity_key(&intro.name))
+                .or_default()
+                .push(intro);
         }
         let mut tags = Vec::new();
-        for (name, occurrences) in buckets {
+        for occurrences in buckets.into_values() {
+            // Introductions are in source order: the first spelling is the display.
+            let name = occurrences[0].name.clone();
             let definitions: Vec<&Introduction> = occurrences
                 .iter()
                 .filter(|i| i.kind == IntroductionKind::Inline && i.valid)
@@ -624,10 +664,11 @@ pub fn resolve(workspace: &Workspace, documents: Vec<Document>) -> ResolvedWorks
                 if selection.status == NameStatus::Invalid {
                     continue;
                 }
+                let selection_key = identity_key(&selection.name);
                 let tag = components[provider]
                     .tags
                     .iter()
-                    .position(|t| t.name == selection.name);
+                    .position(|t| identity_key(&t.name) == selection_key);
                 let resolved =
                     tag.is_some_and(|t| components[provider].tags[t].status == TagStatus::Resolved);
                 if !resolved {
@@ -662,21 +703,31 @@ pub fn resolve(workspace: &Workspace, documents: Vec<Document>) -> ResolvedWorks
         let Some(source) = documents[component.file].source.as_ref() else {
             continue;
         };
-        let mut accessible: Vec<String> = component
+        // One name per identity key; a local Tag wins over a same-keyed import.
+        let mut by_key: BTreeMap<String, String> = BTreeMap::new();
+        for tag in component
             .tags
             .iter()
             .filter(|t| t.status == TagStatus::Resolved)
-            .map(|t| t.name.clone())
-            .collect();
-        for ii in imports_by_file.get(&component.file).into_iter().flatten() {
-            accessible.extend(
-                imports[*ii]
-                    .names
-                    .iter()
-                    .filter(|n| n.status == NameStatus::Resolved)
-                    .map(|n| n.name.clone()),
-            );
+        {
+            by_key
+                .entry(identity_key(&tag.name))
+                .or_insert_with(|| tag.name.clone());
         }
+        for ii in imports_by_file.get(&component.file).into_iter().flatten() {
+            for n in imports[*ii]
+                .names
+                .iter()
+                .filter(|n| n.status == NameStatus::Resolved)
+            {
+                let provider_tag = n.tag.expect("resolved selection has a tag");
+                let display = &components[provider_tag.component].tags[provider_tag.tag].name;
+                by_key
+                    .entry(identity_key(display))
+                    .or_insert_with(|| display.clone());
+            }
+        }
+        let accessible: Vec<String> = by_key.into_values().collect();
         interface_tags.insert(
             ci,
             interface_tag_names(
@@ -684,6 +735,7 @@ pub fn resolve(workspace: &Workspace, documents: Vec<Document>) -> ResolvedWorks
                 &documents[component.file].components[component.index],
                 source,
                 &accessible,
+                &declared_component_names,
             ),
         );
     }
@@ -696,7 +748,7 @@ pub fn resolve(workspace: &Workspace, documents: Vec<Document>) -> ResolvedWorks
             if selection.status != NameStatus::Resolved
                 || interface_tags
                     .get(&provider)
-                    .is_some_and(|names| names.contains(&selection.name))
+                    .is_some_and(|names| names.contains(&identity_key(&selection.name)))
             {
                 continue;
             }
@@ -777,9 +829,12 @@ pub fn resolve(workspace: &Workspace, documents: Vec<Document>) -> ResolvedWorks
         }
         let mut by_name: BTreeMap<String, Vec<SelectionRef>> = BTreeMap::new();
         for s in &selected {
-            by_name.entry(name_of(&state, s).name).or_default().push(*s);
+            by_name
+                .entry(identity_key(&name_of(&state, s).name))
+                .or_default()
+                .push(*s);
         }
-        for (name, same_name) in &by_name {
+        for same_name in by_name.values() {
             let identities: HashSet<TagRef> = same_name
                 .iter()
                 .map(|s| name_of(&state, s).tag.expect("resolved tag"))
@@ -797,13 +852,14 @@ pub fn resolve(workspace: &Workspace, documents: Vec<Document>) -> ResolvedWorks
                 .iter()
                 .map(|s| (file_path.clone(), name_of(&state, s).range))
                 .collect();
+            let message = format!(
+                "Different selected identities share the name {}.",
+                quoted(&name_of(&state, &same_name[0]).name)
+            );
             conflict(
                 &mut state.diagnostics,
                 "SIGIL_TAG_NAME_COLLISION",
-                format!(
-                    "Different selected identities share the name {}.",
-                    quoted(name)
-                ),
+                message,
                 &places,
             );
         }
@@ -824,7 +880,15 @@ pub fn resolve(workspace: &Workspace, documents: Vec<Document>) -> ResolvedWorks
             continue;
         };
         let vocabulary: Vec<AccessibleTag> = state.components[ci].accessible.clone();
-        let names: Vec<&str> = vocabulary.iter().map(|t| t.name.as_str()).collect();
+        let by_key: HashMap<String, usize> = vocabulary
+            .iter()
+            .enumerate()
+            .map(|(i, t)| (identity_key(&t.name), i))
+            .collect();
+        let matcher = Vocabulary::new(
+            vocabulary.iter().map(|t| t.name.as_str()),
+            declared_component_names.iter().map(String::as_str),
+        );
         let declaration = state.declaration(ci).clone();
         let mut references = Vec::new();
         let mut uses: Vec<(SelectionRef, ImportUse)> = Vec::new();
@@ -834,11 +898,10 @@ pub fn resolve(workspace: &Workspace, documents: Vec<Document>) -> ResolvedWorks
                     section: si,
                     unit: ui,
                 };
-                for m in match_tag_references(source, &facet.eligible, &names) {
-                    let accessible = vocabulary
-                        .iter()
-                        .find(|t| t.name == m.name)
-                        .expect("matched name is in the vocabulary");
+                for m in match_references(&matcher, source, &facet.eligible) {
+                    let accessible = &vocabulary[*by_key
+                        .get(&identity_key(&m.name))
+                        .expect("matched name is in the vocabulary")];
                     let reference = ResolvedReference {
                         name: m.name,
                         status: accessible.status,

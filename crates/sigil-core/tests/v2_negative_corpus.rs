@@ -1,5 +1,6 @@
 //! R18 negative corpus: text that must resolve to no reference or definition,
 //! plus the component-name guard (AE2, matcher half).
+use sigil_core::language::{fs::MemoryFs, resolve::ResolvedWorkspace, workspace::Workspace};
 use sigil_core::language::{
     parse::{Span, parse_document},
     tags::TagMatch,
@@ -140,4 +141,70 @@ fn an_exact_case_match_is_never_guarded() {
 fn the_guard_compares_component_names_case_sensitively() {
     one(&["room"], &["ROOMS"], "Rooms here", "room", "Rooms");
     none(&["room"], &["Room"], "Room's door");
+}
+
+// Workspace level: the resolver feeds the matcher every declared component name.
+
+fn workspace_surfaces(files: &[(&str, &str)], component: &str) -> Vec<String> {
+    let mut fs = MemoryFs::new();
+    fs.insert(
+        ".sigil/config.json",
+        r#"{"sigilVersion":"0.9.0","workspace":{"name":"t"},"files":{"include":["**/*.sigil"]}}"#,
+    );
+    for (path, text) in files {
+        fs.insert(path, *text);
+    }
+    let ws = ResolvedWorkspace::from(&Workspace::load_with(&fs).unwrap());
+    let c = ws.components.iter().find(|c| c.name == component).unwrap();
+    let text = files
+        .iter()
+        .find(|(p, _)| *p == ws.paths[c.file])
+        .unwrap()
+        .1;
+    c.references
+        .iter()
+        .map(|r| text[r.range.start..r.range.end].to_string())
+        .collect()
+}
+
+const GUARDED: &str = "component Calendar {
+  goal {
+    Show each *room*.
+  }
+
+  constraints {
+    Rooms must not import Booking.
+
+    Calendar views never write.
+
+    The rooms they own show up.
+  }
+
+  interface {
+    Offers a surface.
+  }
+}
+";
+
+#[test]
+fn a_component_declared_in_another_file_guards_the_single_token_form() {
+    let rooms = "component Rooms {\n  goal {\n    Own it.\n  }\n\n  interface {\n    Offers a surface.\n  }\n}\n";
+    assert_eq!(
+        workspace_surfaces(&[("a.sigil", GUARDED), ("rooms.sigil", rooms)], "Calendar"),
+        ["rooms"]
+    );
+    // Without that declaration nothing guards the capitalised form.
+    assert_eq!(
+        workspace_surfaces(&[("a.sigil", GUARDED)], "Calendar"),
+        ["Rooms", "rooms"]
+    );
+}
+
+#[test]
+fn a_component_declared_with_an_unknown_section_still_guards() {
+    let rooms = "component Rooms {\n  mystery {\n    Nothing.\n  }\n}\n";
+    assert_eq!(
+        workspace_surfaces(&[("a.sigil", GUARDED), ("rooms.sigil", rooms)], "Calendar"),
+        ["rooms"]
+    );
 }
