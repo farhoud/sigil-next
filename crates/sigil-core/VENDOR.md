@@ -30,7 +30,28 @@ This crate is upstream Sigil's `packages/core`, vendored for Sigil v2.
 
 ## Baseline capture procedure
 
-(filled in by U2)
+The baseline `tests/fixtures/baselines/slotted-upstream-0.9.0.json` is captured once, by running
+upstream's `sigil-core` (the `../sigil` checkout, read-only) through the standalone project
+`tools/capture-upstream-baseline/` (own empty `[workspace]`, path dependency
+`../../../sigil/packages/core`). Nothing is ever written under `../sigil`: the cargo target
+directory lives outside both repositories.
+
+```sh
+export PATH="$HOME/.cargo/bin:$PATH"
+git -C ../sigil status --short > /tmp/upstream-status-before.txt
+cd <sigil-v2 repo root>
+CARGO_TARGET_DIR=<scratch dir outside both repos> \
+  cargo run --quiet --manifest-path tools/capture-upstream-baseline/Cargo.toml \
+  -- tests/fixtures/slotted > tests/fixtures/baselines/slotted-upstream-0.9.0.json
+git -C ../sigil status --short | diff - /tmp/upstream-status-before.txt   # must print nothing
+```
+
+Run it from the repo root so the `fixture` key reads `tests/fixtures/slotted`. A second run
+must reproduce the file byte for byte. JSON shape: `{upstream, fixture, references[], diagnostics[]}`;
+each reference carries `file`, `line` (1-based), `component`, `section`/`unit` (facet position
+within the component), `tag`, `owner_component`, `owner_file`, `matched_text`, `start`/`end`
+(byte span), `status`; references are sorted by (file, start, tag). Each diagnostic carries
+`code`, `severity`, `file`, `line`, `start`, `end`.
 
 ## Toolchain fixes
 

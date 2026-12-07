@@ -1,0 +1,12 @@
+[package]
+name = "capture-upstream-baseline"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Standalone project: not part of the sigil-v2 workspace (root Cargo.toml excludes `tools`).
+[workspace]
+
+[dependencies]
+sigil-core = { path = "../../../sigil/packages/core" }
+serde_json = "1"
