@@ -26,7 +26,11 @@ This crate is upstream Sigil's `packages/core`, vendored for Sigil v2.
 
 ## Divergences
 
-(filled in from real vendored-test runs, U9)
+One entry per edited vendored assertion or behavior change. Each edit carries a `// v2: <upgrade>` comment.
+
+- `tests/untagged_facets.rs` `goal_and_decisions_are_exempt_while_every_operational_facet_warns`: expected warning lines `[7, 11, 15, 19, 24, 27]` become `[24, 27]`. Upgrade: **case-insensitive matching** (R8). The fixture's group tag `Record` now matches lowercase "record", so four facets resolve a reference and no longer warn.
+
+(remaining entries filled in by U9)
 
 ## Baseline capture procedure
 

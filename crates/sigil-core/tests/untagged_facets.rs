@@ -82,7 +82,10 @@ fn goal_and_decisions_are_exempt_while_every_operational_facet_warns() {
     let found = warn(&[("contract.sigil", OPERATIONAL)]);
     // Six warnings, including the grouped Facet, as in the TS CLI test.
     let lines: Vec<usize> = found.iter().map(|d| line_of(OPERATIONAL, d)).collect();
-    assert_eq!(lines, [7, 11, 15, 19, 24, 27]);
+    // v2: case-insensitive references (R8) — the group tag `Record` now also
+    // matches lowercase "record" in the state, logic, constraints and cases
+    // facets, so only lines 24 and 27 stay untagged (upstream: 7, 11, 15, 19, 24, 27).
+    assert_eq!(lines, [24, 27]);
     for d in &found {
         assert_eq!(d.code, "SIGIL_UNTAGGED_FACET");
         assert_eq!(d.message, MESSAGE);
