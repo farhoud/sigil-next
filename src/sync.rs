@@ -83,20 +83,24 @@ pub fn heal(root: &Path, w: &World) -> usize {
     healed
 }
 
-fn cand_syms(w: &World, comp: &str, tag: &str) -> Vec<String> {
+/// The candidate set of a bind handle recomputed from the current tree, as sorted `(symbol, definition hash)` pairs.
+fn cand_pairs(w: &World, comp: &str, tag: &str) -> Vec<(String, String)> {
     let t = toks(tag);
-    w.comp_files(comp)
+    let mut out: Vec<(String, String)> = w
+        .comp_files(comp)
         .into_iter()
         .flat_map(|f| w.code[f].defs.iter().map(move |d| (f, d)))
         .filter(|(_, d)| !t.is_empty() && t.is_subset(&toks(&d.name)))
-        .map(|(f, d)| format!("{f}::{}", d.name))
-        .collect()
+        .map(|(f, d)| (format!("{f}::{}", d.name), d.h.clone()))
+        .collect();
+    out.sort();
+    out
 }
 
-/// TOCTOU snapshot of a bind handle: the normalized-AST hash of every candidate's file.
-fn snap_files(w: &World, syms: &[String]) -> String {
-    let fs: BTreeSet<&str> = syms.iter().filter_map(|s| s.split_once("::").map(|x| x.0)).collect();
-    let parts: Vec<String> = fs.iter().map(|f| format!("{f}={}", w.code.get(*f).map(|x| x.hash.as_str()).unwrap_or(""))).collect();
+/// TOCTOU snapshot of a bind handle: the hash of its candidates' `(symbol, definition hash)` pairs. An edit to a candidate
+/// or a candidate added or removed changes it; an edit to any other symbol does not.
+fn snap_cands(pairs: &[(String, String)]) -> String {
+    let parts: Vec<String> = pairs.iter().map(|(s, h)| format!("{s}={h}")).collect();
     sha_hex(&[&parts.join("|")])[..16].to_string()
 }
 
@@ -134,7 +138,8 @@ pub fn pack_wait(root: &Path, only: Option<&str>, wait: Duration) -> Result<Pack
         let iface: BTreeSet<String> = comp.facets.iter().filter(|f| f.contract == "interface").flat_map(|f| f.tags()).collect();
         for tag in iface {
             let bound = w.bindings.iter().any(|b| matches!(b, Binding::Implements { comp, tag: t, .. } if comp == c && *t == tag && resolve_symbol(&w, match b { Binding::Implements { sym, .. } => sym, _ => "" }).is_some()));
-            let cands = cand_syms(&w, c, &tag);
+            let pairs = cand_pairs(&w, c, &tag);
+            let cands: Vec<String> = pairs.iter().map(|p| p.0.clone()).collect();
             if bound || cands.is_empty() {
                 continue;
             }
@@ -143,7 +148,7 @@ pub fn pack_wait(root: &Path, only: Option<&str>, wait: Duration) -> Result<Pack
             items.push((
                 h.clone(),
                 format!("{h} {c} bind tag \"{tag}\" -> {} (auto:name)\n", cands.join(" | ")),
-                json!({"kind":"bind","comp":c,"tag":tag,"cands":cands,"snap":snap_files(&w, &cands)}),
+                json!({"kind":"bind","comp":c,"tag":tag,"cands":cands,"snap":snap_cands(&pairs)}),
             ));
         }
     }
@@ -158,7 +163,8 @@ pub fn pack_wait(root: &Path, only: Option<&str>, wait: Duration) -> Result<Pack
     }
     let remaining = items.len() - used;
     let id = sha_hex(&[&serde_json::to_string(&handles).unwrap()])[..8].to_string();
-    let head = format!("sigil sync pack {id} | handles {used} | healed {healed} | remaining {remaining} (re-run --pack after --apply)\n");
+    let done = if used == 0 { "DONE\n" } else { "" };
+    let head = format!("sigil sync pack {id} | this pack: {used} handles | healed {healed} | after this pack: {remaining} remaining\n{done}");
     let tail = "apply: {\"pack_id\":ID,\"items\":[{\"handle\":\"f1\",\"facts\":[..]|\"unformalized\":\"background_prose|illustrative_case|non_import_ops\"},{\"handle\":\"b1\",\"sym\":\"file::name\"},{\"new\":\"Anchor|Probe|TestedBy|ImplementsRule\",..}]}\n";
     let pack_file = root.join(format!(".sigil/cache/packs/{id}.json"));
     store::write_atomic(&pack_file, serde_json::to_string(&json!({"pack_id": id, "handles": handles})).unwrap()).map_err(|e| e.to_string())?;
@@ -260,14 +266,14 @@ pub fn apply_wait(root: &Path, input: &str, wait: Duration) -> Result<Applied, S
                 Some("bind") => {
                     let cands: Vec<String> =
                         snap["cands"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
-                    if snap_files(&w, &cands) != snap["snap"].as_str().unwrap_or("") {
+                    let tag = snap["tag"].as_str().unwrap_or("").to_string();
+                    if snap_cands(&cand_pairs(&w, &comp, &tag)) != snap["snap"].as_str().unwrap_or("") {
                         return Ok(None);
                     }
                     let sym = it["sym"].as_str().ok_or("sym required")?.to_string();
                     if !cands.contains(&sym) {
                         return Err("symbol is not among the pack's candidates".into());
                     }
-                    let tag = snap["tag"].as_str().unwrap_or("").to_string();
                     let hh = sym_hash(&w, &sym).ok_or("symbol vanished")?;
                     let b = Binding::Implements { comp: comp.clone(), tag: tag.clone(), sym, h: hh };
                     upsert(&st.path("bindings", &comp), b, |r| matches!(r, Binding::Implements { tag: t, .. } if *t == tag), |_| true)?;

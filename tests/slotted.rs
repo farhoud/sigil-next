@@ -496,7 +496,10 @@ fn test_sync_budget_autoheal_and_per_item_toctou() {
     println!("slotted first pack: {toks} est. tokens; header: {}", pack.lines().next().unwrap());
     assert_eq!(code, 0);
     assert!(toks < 4000, "{toks}");
-    assert!(pack.lines().next().unwrap().contains("remaining ") && !pack.lines().next().unwrap().contains("remaining 0"), "must be batched");
+    assert!(
+        pack.lines().next().unwrap().contains("after this pack: ") && !pack.lines().next().unwrap().contains("after this pack: 0 remaining"),
+        "must be batched"
+    );
     let id = pack.split_whitespace().nth(3).unwrap();
     assert!(ws.root.join(format!(".sigil/cache/packs/{id}.json")).exists());
 
@@ -540,8 +543,8 @@ fn test_sync_budget_autoheal_and_per_item_toctou() {
     }
     let (nf, nb) = (items.iter().filter(|i| i.0.starts_with('f')).count(), items.iter().filter(|i| i.0.starts_with('b')).count());
     assert_eq!((nf, nb), (5, 2), "{pack}");
-    // mid-flight edit of ONE file (a real AST change; comments would not count)
-    ws.write("src/booking.ts", &(ws.read("src/booking.ts") + "\nexport const addedMidFlight = 1;\n"));
+    // mid-flight edit of the BOUND function (a real AST change; comments would not count)
+    ws.replace("src/booking.ts", "durationDays > 7", "durationDays > 8");
     let r = ws.apply(&json!({"pack_id": id, "items": items.iter().map(|i| i.1.clone()).collect::<Vec<_>>()}).to_string());
     println!("apply result: {r}");
     let stale: Vec<String> = r["PackStale"].as_array().unwrap().iter().map(|v| v.as_str().unwrap().into()).collect();
@@ -553,7 +556,7 @@ fn test_sync_budget_autoheal_and_per_item_toctou() {
     assert!(ws.read(".sigil/bindings/Rooms.jsonl").contains("markRoomArchived") && !ws.root.join(".sigil/bindings/Booking.jsonl").exists());
     // retry only the stale handle with a fresh pack
     let (_, pack2, _) = ws.run(&["sync", "--pack"]);
-    assert!(pack2.lines().next().unwrap().contains("handles 2") || pack2.lines().next().unwrap().contains("handles 1"), "{pack2}");
+    assert!(pack2.lines().next().unwrap().contains("this pack: 2 handles") || pack2.lines().next().unwrap().contains("this pack: 1 handles"), "{pack2}");
     assert!(pack2.contains("booking request") && !pack2.contains("Rooms bind"));
 }
 

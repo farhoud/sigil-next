@@ -986,3 +986,176 @@ fn the_removed_gate_switches_appear_in_no_source_file() {
     }
     assert!(hits.is_empty(), "{hits:?}");
 }
+
+// ---- U10: pack header and per-symbol bind snapshots (KTD16) ----
+
+fn pack_header(pack: &str) -> (String, usize, usize, usize, bool) {
+    let head = pack.lines().next().unwrap_or_else(|| panic!("empty pack"));
+    let w: Vec<&str> = head.split_whitespace().collect();
+    assert_eq!(&w[..3], ["sigil", "sync", "pack"], "{head}");
+    let n = |i: usize| w[i].parse::<usize>().unwrap_or_else(|_| panic!("{head}"));
+    let shape = format!("| this pack: {} handles | healed {} | after this pack: {} remaining", n(7), n(11), n(16));
+    assert_eq!(head, format!("sigil sync pack {} {shape}", w[3]), "{head}");
+    (w[3].to_string(), n(7), n(11), n(16), pack.lines().any(|l| l == "DONE"))
+}
+
+fn pack_id(pack: &str) -> String {
+    pack.split_whitespace().nth(3).unwrap().to_string()
+}
+
+fn bind_all(_: &str, _: &str, cands: &[&str]) -> Option<String> {
+    cands.first().map(|s| s.to_string())
+}
+
+/// Uncompiled `slotted-implementation`: three facets-free bind handles are visible in the first pack.
+fn unbound(tag: &str) -> Ws {
+    let ws = fixture("slotted-implementation", tag);
+    ws.config_components(json!({"Booking": {"scope": ["src/booking.ts"]}, "Rooms": {"scope": ["src/rooms.ts"]}}));
+    ws
+}
+
+/// Compile every facet so only bind handles remain.
+fn facets_done(tag: &str) -> Ws {
+    let ws = unbound(tag);
+    ws.compile(&impl_golden, &|_, _, _| None);
+    ws
+}
+
+fn bind_handle(pack: &str, tag: &str) -> String {
+    let l = pack.lines().find(|l| l.contains(&format!(" bind tag \"{tag}\" -> "))).unwrap_or_else(|| panic!("no bind handle for {tag}: {pack}"));
+    l.split_whitespace().next().unwrap().to_string()
+}
+
+fn apply_bind(ws: &Ws, id: &str, handle: &str, sym: &str) -> Value {
+    ws.apply(&json!({"pack_id": id, "items": [{"handle": handle, "sym": sym}]}).to_string())
+}
+
+const BOOKING_SYM: &str = "src/booking.ts::submitBookingRequest";
+
+fn handles_in(r: &Value, k: &str) -> Vec<String> {
+    r[k].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_string()).collect()
+}
+
+#[test]
+fn pack_header_has_the_new_shape_and_the_id_is_the_fourth_token() {
+    let ws = fixture("slotted", "u10-head");
+    let (code, pack, _) = ws.run(&["sync", "--pack"]);
+    assert_eq!(code, 0);
+    let (id, n, healed, m, done) = pack_header(&pack);
+    assert!(n > 0 && m > 0 && healed == 0, "{}", pack.lines().next().unwrap());
+    assert!(!done, "DONE must not appear when handles are in the pack");
+    assert!(ws.root.join(format!(".sigil/cache/packs/{id}.json")).exists());
+    assert!(!pack.lines().next().unwrap().contains("re-run"), "old header text is gone");
+}
+
+#[test]
+fn done_is_printed_only_when_the_pack_holds_zero_handles() {
+    // N > 0 with M == 0
+    let ws = unbound("u10-done0");
+    let (_, pack, _) = ws.run(&["sync", "--pack"]);
+    let (_, n, _, m, done) = pack_header(&pack);
+    assert!(n > 0 && m == 0 && !done, "{}", pack.lines().next().unwrap());
+    // N > 0 with M > 0 is covered by the whole-slotted header test; N == 0 now:
+    let ws = unbound("u10-done1");
+    ws.compile(&impl_golden, &bind_all);
+    let (code, pack, _) = ws.run(&["sync", "--pack"]);
+    assert_eq!(code, 0);
+    let (_, n, _, m, done) = pack_header(&pack);
+    assert_eq!((n, m, done), (0, 0, true), "{pack}");
+    assert_eq!(pack.lines().filter(|l| *l == "DONE").count(), 1);
+    assert_eq!(pack.lines().nth(1), Some("DONE"), "DONE is on its own line right after the header: {pack}");
+}
+
+#[test]
+fn done_never_appears_in_a_batched_pack() {
+    let ws = fixture("slotted", "u10-batched");
+    let (_, pack, _) = ws.run(&["sync", "--pack"]);
+    let (_, n, _, m, done) = pack_header(&pack);
+    assert!(n > 0 && m > 0 && !done);
+    assert!(!pack.lines().any(|l| l.trim() == "DONE"));
+}
+
+#[test]
+fn editing_a_different_function_in_the_file_leaves_a_bind_handle_valid() {
+    let ws = facets_done("u10-ae6a");
+    let (_, pack, _) = ws.run(&["sync", "--pack"]);
+    let id = pack_id(&pack);
+    let h = bind_handle(&pack, "booking request");
+    // edit a different function in the same file, add a non-candidate export, and add a comment
+    ws.replace(
+        "src/booking.ts",
+        "return { ...request, ...submitBookingRequest(durationDays, leadDays) };",
+        "return { ...request, ...submitBookingRequest(durationDays, leadDays), edited: true };",
+    );
+    ws.write("src/booking.ts", &(ws.read("src/booking.ts") + "\nexport const unrelated = 1;\n"));
+    let r = apply_bind(&ws, &id, &h, BOOKING_SYM);
+    assert_eq!(handles_in(&r, "committed"), [h], "{r}");
+    assert!(handles_in(&r, "PackStale").is_empty(), "{r}");
+    assert!(ws.read(".sigil/bindings/Booking.jsonl").contains(BOOKING_SYM));
+}
+
+#[test]
+fn editing_the_bound_function_makes_the_bind_handle_pack_stale() {
+    let ws = facets_done("u10-ae6b");
+    let (_, pack, _) = ws.run(&["sync", "--pack"]);
+    let id = pack_id(&pack);
+    let h = bind_handle(&pack, "booking request");
+    ws.replace("src/booking.ts", "durationDays > 7", "durationDays > 8");
+    let r = apply_bind(&ws, &id, &h, BOOKING_SYM);
+    assert_eq!(handles_in(&r, "PackStale"), std::slice::from_ref(&h), "{r}");
+    assert!(handles_in(&r, "committed").is_empty(), "{r}");
+    assert_eq!(r["retry"], r["PackStale"]);
+    // a fresh pack offers the handle again and it applies
+    let (_, pack2, _) = ws.run(&["sync", "--pack"]);
+    let id2 = pack_id(&pack2);
+    let h2 = bind_handle(&pack2, "booking request");
+    let r2 = apply_bind(&ws, &id2, &h2, BOOKING_SYM);
+    assert_eq!(handles_in(&r2, "committed"), [h2], "{r2}");
+}
+
+#[test]
+fn adding_a_candidate_whose_name_matches_the_tag_makes_the_handle_stale() {
+    let ws = facets_done("u10-add");
+    let (_, pack, _) = ws.run(&["sync", "--pack"]);
+    let id = pack_id(&pack);
+    let h = bind_handle(&pack, "booking request");
+    ws.write("src/booking.ts", &(ws.read("src/booking.ts") + "\nexport function bookingRequestDraft() { return 0; }\n"));
+    let r = apply_bind(&ws, &id, &h, BOOKING_SYM);
+    assert_eq!(handles_in(&r, "PackStale"), [h], "{r}");
+    let (_, pack2, _) = ws.run(&["sync", "--pack"]);
+    assert!(pack2.contains("bookingRequestDraft"), "the fresh pack lists the new candidate: {pack2}");
+}
+
+#[test]
+fn deleting_a_candidate_makes_the_handle_stale() {
+    let ws = facets_done("u10-del");
+    ws.write("src/booking.ts", &(ws.read("src/booking.ts") + "\nexport function bookingRequestDraft() { return 0; }\n"));
+    let (_, pack, _) = ws.run(&["sync", "--pack"]);
+    let id = pack_id(&pack);
+    let h = bind_handle(&pack, "booking request");
+    assert!(pack.contains("bookingRequestDraft"), "{pack}");
+    ws.replace("src/booking.ts", "\nexport function bookingRequestDraft() { return 0; }\n", "\n");
+    let r = apply_bind(&ws, &id, &h, BOOKING_SYM);
+    assert_eq!(handles_in(&r, "PackStale"), [h], "{r}");
+}
+
+#[test]
+fn facet_handles_stay_keyed_by_sha_and_survive_code_edits() {
+    let ws = unbound("u10-facet");
+    let (_, pack, _) = ws.run(&["sync", "--pack"]);
+    let id = pack_id(&pack);
+    let pf: Value = serde_json::from_str(&ws.read(&format!(".sigil/cache/packs/{id}.json"))).unwrap();
+    let hs = pf["handles"].as_object().unwrap();
+    let facets: Vec<&Value> = hs.values().filter(|v| v["kind"] == "facet").collect();
+    assert_eq!(facets.len(), 5);
+    assert!(facets.iter().all(|v| v["snap"].as_str().is_some_and(|s| s.len() >= 16 && s.chars().all(|c| c.is_ascii_hexdigit()))), "{pf}");
+    assert!(hs.values().any(|v| v["kind"] == "bind" && v["cands"].is_array()));
+    // an edit to code does not stale a facet handle
+    ws.replace("src/booking.ts", "durationDays > 7", "durationDays > 8");
+    let lines: Vec<&str> = pack.lines().collect();
+    let (i, l) = lines.iter().enumerate().find(|(_, l)| l.starts_with('f') && l.contains("interface:")).unwrap();
+    let w: Vec<&str> = l.split_whitespace().collect();
+    let facts = impl_golden(w[1], w[2].split(':').next().unwrap(), lines[i + 1]).unwrap();
+    let r = ws.apply(&json!({"pack_id": id, "items": [{"handle": w[0], "facts": facts}]}).to_string());
+    assert_eq!(handles_in(&r, "committed"), [w[0].to_string()], "{r}");
+}
