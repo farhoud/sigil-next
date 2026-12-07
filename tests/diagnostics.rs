@@ -244,6 +244,52 @@ fn apply_rejects_bare_and_renders_the_variant() {
     assert_eq!(row["facts"], ok);
 }
 
+#[test]
+fn pack_lists_a_facet_whose_row_sha_is_well_formed_but_stale() {
+    // `check` calls a same-key row with a different well-formed sha `IrStale`; the pack must offer a handle for it too,
+    // never print DONE while `check` still fails the facet.
+    let ws = compiled("pack-stale-sha");
+    let done = ws.run(&["sync", "--pack"]).1;
+    assert!(done.contains("DONE"), "baseline pack is empty: {done}");
+    tamper(&ws, "Booking", "r_window", &|v| {
+        let old = v["sha"].as_str().unwrap().to_string();
+        v["sha"] = json!(if old.starts_with('0') { "1111111111111111" } else { "0000000000000000" });
+    });
+    let c = ws.check(&["--design-only"]);
+    assert!(c.of("IrStale").iter().any(|d| d.1.starts_with("Booking:constraints:")), "check reports it stale: {:?}", c.all());
+    let pack = ws.run(&["sync", "--pack"]).1;
+    assert!(!pack.contains("DONE"), "check says IrStale, so the pack cannot be DONE: {pack}");
+    assert!(pack.lines().any(|l| l.contains(" Booking constraints:")), "the stale-sha facet gets a handle: {pack}");
+}
+
+#[test]
+fn apply_rejects_malformed_new_bindings_and_commits_the_others() {
+    let ws = compiled("bind-shape");
+    let pack = ws.run(&["sync", "--pack"]).1;
+    let id = pack.split_whitespace().nth(3).unwrap().to_string();
+    let r = ws.apply(
+        &json!({"pack_id": id, "items": [
+            {"new": "Probe", "comp": "Booking", "rule": "r_window", "glob": "*.ts", "pattern": "", "expect": "present"},
+            {"new": "Probe", "comp": "Booking", "rule": "r_window", "glob": "*.ts", "pattern": "x", "expect": "bogus"},
+            {"new": "Anchor", "comp": "Booking", "rule": "r_window", "file": "slotted.sigil", "lines": [0, 3]},
+            {"new": "TestedBy", "comp": "Booking", "rule": "r_window", "test": "tests/window.test.ts"}]})
+        .to_string(),
+    );
+    let rejected = r["rejected"].as_array().unwrap();
+    assert_eq!(rejected.len(), 3, "{r}");
+    for rj in rejected {
+        assert!(!rj[1].as_str().unwrap_or_default().is_empty(), "a rejection carries its message: {r}");
+    }
+    assert!(rejected.iter().any(|rj| rj[1].as_str().unwrap().contains("empty")), "{r}");
+    assert!(rejected.iter().any(|rj| rj[1].as_str().unwrap().contains("expect")), "{r}");
+    assert!(rejected.iter().any(|rj| rj[1].as_str().unwrap().contains("lines")), "{r}");
+    assert_eq!(r["committed"], json!(["TestedBy"]), "{r}");
+    let stored = ws.read(".sigil/bindings/Booking.jsonl");
+    assert!(stored.contains("tests/window.test.ts") && !stored.contains("bogus") && !stored.contains("\"pattern\":\"\""), "{stored}");
+    let c = ws.check(&["--design-only"]);
+    assert!(c.of("MalformedStateRow").is_empty(), "no committed binding is later dropped as malformed: {:?}", c.all());
+}
+
 fn forbids(target: Value) -> Value {
     json!({"Forbids": {"subject": "Booking", "target": target, "declared_in": "Booking"}})
 }

@@ -343,6 +343,12 @@ fn row_verdict<'a>(w: &'a World, f: &Facet, key: &str, comps: &BTreeSet<String>)
     }
 }
 
+/// Whether `check` would accept the facet's stored row as `Live` (the one classifier `sync --pack` shares, so a pack lists
+/// exactly the facets `check` does not accept).
+pub(crate) fn row_is_live(w: &World, f: &Facet, comps: &BTreeSet<String>) -> bool {
+    matches!(row_verdict(w, f, &f.key(), comps), RowVerdict::Live(_))
+}
+
 /// Facets whose stored row passes every row-level check (sha, shape, hollowing, fabrication): the rows that feed relations.
 /// Silent twin of the Law 5 loop in `check`, for callers that need the validated set without diagnostics.
 pub fn live_rows(w: &World) -> Vec<(&Facet, &IrRow)> {

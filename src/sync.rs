@@ -1,6 +1,6 @@
 //! Single-shot `sigil sync`: deterministic pre-compile + AST-identical rename auto-heal (0 LLM calls),
 //! a `<4K`-token HandleMap pack, and a per-item atomic, TOCTOU-checked apply.
-use crate::kernel::{anchor_fp, resolve_symbol, World};
+use crate::kernel::{anchor_fp, resolve_symbol, row_is_live, World};
 use crate::lock;
 use crate::store::{self, read_jsonl, write_jsonl, Binding, Fact, IrRow, Store};
 use crate::{est_tokens, sha_hex};
@@ -119,8 +119,7 @@ pub fn pack_wait(root: &Path, only: Option<&str>, wait: Duration) -> Result<Pack
     let mut items: Vec<(String, String, Value)> = vec![]; // (handle, rendered, snapshot)
     let (mut nf, mut nb) = (0, 0);
     for f in w.design.compiled_facets().filter(|f| only.map(|o| o == f.comp).unwrap_or(true)) {
-        let ok = w.ir.iter().any(|(c, r)| *c == f.comp && r.key == f.key() && store::validate_row(r, f, &comps, &w.design.facet_evidence(f)).is_ok());
-        if ok {
+        if row_is_live(&w, f, &comps) {
             continue;
         }
         nf += 1;
@@ -242,6 +241,7 @@ pub fn apply_wait(root: &Path, input: &str, wait: Duration) -> Result<Applied, S
                     }
                     k => return Err(format!("unsupported new binding kind {k}")),
                 };
+                store::binding_shape(&b)?; // the shape `Store::bindings` enforces on load: never commit a row that load would drop
                 let dup = b.clone();
                 upsert(&st.path("bindings", &comp), b, |r| *r == dup, |_| true)?;
                 return Ok(Some(()));
