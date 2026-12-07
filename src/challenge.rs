@@ -6,7 +6,7 @@
 //! Erosion (`erosion:<Comp>`, KTD11) is a [`ChallengeKind`] with no `file`: it opens when a component's own validated
 //! live facts (all but `Exposes` and `Claim`) number fewer than its rows in `--base`, and its `code_fp` is the
 //! fingerprint of that current fact set.
-use crate::kernel::{live_rows, resolve_symbol, BaseRows, World};
+use crate::kernel::{live_rows, resolve_symbol, stamped, BaseRows, World};
 use crate::store::{fact_idents, Binding, Fact};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -152,6 +152,20 @@ fn produce_seeds(w: &World) -> Vec<Challenge> {
         }
     }
     v
+}
+
+/// Whether the stored answers clear `c`. A catch seed is cleared by any answer for its current `code_fp` but `REFUTED`;
+/// an erosion only by a TTY-origin `DEFENDED` or `ACCEPTED-RISK`. Under `gate`, a `STAMPED` answer clears neither, so
+/// `!cleared(w, c, true)` is exactly "`c` blocks if `c.blocking`".
+pub fn cleared(w: &World, c: &Challenge, gate: bool) -> bool {
+    let same = |a: &&crate::store::Answer| a.comp == c.comp && a.challenge == c.id && a.code_fp == c.code_fp;
+    let ok = |a: &crate::store::Answer| !(gate && stamped(&a.answer, &c.idents));
+    match c.kind {
+        ChallengeKind::CatchSwallow => w.answers.iter().find(same).is_some_and(|a| a.kind != "REFUTED" && ok(a)),
+        ChallengeKind::Erosion => {
+            w.answers.iter().filter(same).any(|a| matches!(a.kind.as_str(), "DEFENDED" | "ACCEPTED-RISK") && a.by.starts_with("tty:") && ok(a))
+        }
+    }
 }
 
 pub fn find(w: &World, comp: &str, id: &str) -> Option<Challenge> {

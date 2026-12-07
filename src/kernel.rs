@@ -126,6 +126,10 @@ impl Report {
     pub fn status_count(&self, s: &str) -> usize {
         self.rules.values().filter(|v| **v == s).count()
     }
+    /// Rule counts per status in the order `Proven, Open, Unrun, Refuted, Conflict`.
+    pub fn rule_counts(&self) -> [(&'static str, usize); 5] {
+        ["Proven", "Open", "Unrun", "Refuted", "Conflict"].map(|s| (s, self.status_count(s)))
+    }
 }
 
 #[derive(Default)]
@@ -393,15 +397,7 @@ pub fn check(w: &World, o: &Opts) -> Report {
     // ---- Erosion (KTD11): a component below its base fact count, cleared only by a TTY answer to `erosion:<Comp>`.
     r.challenges = challenge::produce_with(w, &base_rows, &blocked);
     for c in r.challenges.iter().filter(|c| c.kind == ChallengeKind::Erosion) {
-        let cleared = w.answers.iter().any(|a| {
-            a.comp == c.comp
-                && a.challenge == c.id
-                && a.code_fp == c.code_fp
-                && matches!(a.kind.as_str(), "DEFENDED" | "ACCEPTED-RISK")
-                && a.by.starts_with("tty:")
-                && !(o.gate && stamped(&a.answer, &c.idents))
-        });
-        if !cleared {
+        if !challenge::cleared(w, c, o.gate) {
             let (old, cur) = (challenge::base_facts(&base_rows, &c.comp).len(), challenge::current_facts(w, &c.comp).len());
             let msg = format!(
                 "component `{}` holds {cur} relational/rule facts against {old} in base; answer `{}` with `sigil answer {} {} --kind DEFENDED --text <why>`",
@@ -563,6 +559,12 @@ pub fn check(w: &World, o: &Opts) -> Report {
             _ => {}
         }
     }
+    // Law 4 statuses in both modes (KTD13): a rule with no bound test is Open, so unbound rules are never invisible.
+    for (c, ids) in &rules {
+        for id in ids {
+            r.rules.insert(format!("{c}:{id}"), rule_status(w, c, id));
+        }
+    }
     if o.design_only {
         return finish(r);
     }
@@ -703,53 +705,23 @@ pub fn check(w: &World, o: &Opts) -> Report {
         }
     }
 
-    // Law 4: Belnap 2-bit polarity per rule.
-    for (c, ids) in &rules {
-        for id in ids {
-            let linked: Vec<&String> = w
-                .bindings
-                .iter()
-                .filter_map(|b| match b {
-                    Binding::TestedBy { comp, rule, test } if comp == c && rule == id => Some(test),
-                    _ => None,
-                })
-                .collect();
-            let outcome = |t: &str| -> Option<&str> {
-                let p = w.proofs.get(t)?;
-                (p.dep_closure_hash == w.dep_closure_hash(t.split("::").next()?)).then_some(p.outcome.as_str())
-            };
-            let fail = linked.iter().any(|t| outcome(t) == Some("Fail"));
-            let rfp = rule_fp(w, c, id);
-            let refuted = w.answers.iter().any(|a| a.comp == *c && a.kind == "REFUTED" && a.rule.as_deref() == Some(id) && a.code_fp == rfp);
-            let all_pass = !linked.is_empty() && linked.iter().all(|t| outcome(t) == Some("Pass"));
-            let unrun = linked.iter().any(|t| outcome(t).is_none());
-            let (t, f) = (all_pass, fail || refuted);
-            let st = match (t, f) {
-                (true, true) => {
-                    r.diags.push(Diag::new("RuleConflict", Sev::Err, format!("{c}:{id}"), "passing tests cannot erase a refutation"));
-                    "Conflict"
-                }
-                (false, true) => {
-                    r.diags.push(Diag::new("RuleRefuted", Sev::Err, format!("{c}:{id}"), "linked test failed or human REFUTED tombstone active"));
-                    "Refuted"
-                }
-                (true, false) => "Proven",
-                _ if unrun => {
-                    r.diags.push(Diag::new("LinkedTestUnrun", esc(Sev::Warn, Sev::Err), format!("{c}:{id}"), "a linked test has no fresh proof; never Proven"));
-                    "Unrun"
-                }
-                _ => "Open",
-            };
-            r.rules.insert(format!("{c}:{id}"), st);
-        }
-    }
+    // Law 4 diagnostics (full mode only; the statuses were computed above, before the design-only return).
+    let law4: Vec<Diag> = r
+        .rules
+        .iter()
+        .filter_map(|(key, st)| match *st {
+            "Conflict" => Some(Diag::new("RuleConflict", Sev::Err, key.clone(), "passing tests cannot erase a refutation")),
+            "Refuted" => Some(Diag::new("RuleRefuted", Sev::Err, key.clone(), "linked test failed or human REFUTED tombstone active")),
+            "Unrun" => Some(Diag::new("LinkedTestUnrun", esc(Sev::Warn, Sev::Err), key.clone(), "a linked test has no fresh proof; never Proven")),
+            _ => None,
+        })
+        .collect();
+    r.diags.extend(law4);
 
     // Challenges: only a blocking one (rule-bound seed) is `Err` under `--gate`; the rest are Info.
     let mut open = vec![];
     for c in r.challenges.iter().filter(|c| c.kind != ChallengeKind::Erosion) {
-        let ans = w.answers.iter().find(|a| a.comp == c.comp && a.challenge == c.id && a.code_fp == c.code_fp);
-        let cleared = ans.map(|a| a.kind != "REFUTED" && !(o.gate && stamped(&a.answer, &c.idents))).unwrap_or(false);
-        if !cleared {
+        if !challenge::cleared(w, c, o.gate) {
             let msg = if c.blocking {
                 format!("{} unanswered (non-rethrowing catch in a rule-bound symbol)", c.id)
             } else {
@@ -897,6 +869,35 @@ pub fn symbols(w: &World) -> Symbols {
         }
     }
     Symbols { uf, exports, defines }
+}
+
+/// Belnap 2-bit polarity of one rule (Law 4): linked tests that all pass on a fresh proof prove it, a failing one or a
+/// human `REFUTED` tombstone refutes it, both at once conflict, and a linked test without a fresh proof leaves it Unrun.
+fn rule_status(w: &World, c: &str, id: &str) -> &'static str {
+    let linked: Vec<&String> = w
+        .bindings
+        .iter()
+        .filter_map(|b| match b {
+            Binding::TestedBy { comp, rule, test } if comp == c && rule == id => Some(test),
+            _ => None,
+        })
+        .collect();
+    let outcome = |t: &str| -> Option<&str> {
+        let p = w.proofs.get(t)?;
+        (p.dep_closure_hash == w.dep_closure_hash(t.split("::").next()?)).then_some(p.outcome.as_str())
+    };
+    let fail = linked.iter().any(|t| outcome(t) == Some("Fail"));
+    let rfp = rule_fp(w, c, id);
+    let refuted = w.answers.iter().any(|a| a.comp == c && a.kind == "REFUTED" && a.rule.as_deref() == Some(id) && a.code_fp == rfp);
+    let all_pass = !linked.is_empty() && linked.iter().all(|t| outcome(t) == Some("Pass"));
+    let unrun = linked.iter().any(|t| outcome(t).is_none());
+    match (all_pass, fail || refuted) {
+        (true, true) => "Conflict",
+        (false, true) => "Refuted",
+        (true, false) => "Proven",
+        _ if unrun => "Unrun",
+        _ => "Open",
+    }
 }
 
 fn finish(mut r: Report) -> Report {

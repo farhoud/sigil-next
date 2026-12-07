@@ -1,5 +1,5 @@
 //! `sigil brief` (Risk-First, zero composite scores) and `sigil answer` (TTY-gated human ownership ledger).
-use crate::challenge;
+use crate::challenge::{self, Challenge, ChallengeKind};
 use crate::kernel::{base_ir, check, rule_fp, stamped, Opts, World};
 use crate::store::{read_jsonl, write_jsonl, Answer, Binding, Fact, IrRow, Store};
 use crate::ts;
@@ -65,7 +65,7 @@ fn read_all_bindings(root: &Path) -> Vec<Binding> {
 }
 
 pub fn brief(w: &World, o: &BriefOpts) -> String {
-    let rep = check(w, &Opts { design_only: w.code.is_empty(), ..Default::default() });
+    let rep = check(w, &Opts { design_only: w.code.is_empty(), base: o.base.clone(), ..Default::default() });
     let mut s = String::new();
     if let Some(b) = &o.base {
         if let Some(rb) = red_box(w, b, &rep) {
@@ -107,20 +107,38 @@ pub fn brief(w: &World, o: &BriefOpts) -> String {
     for (n, f) in hot.iter().take(5) {
         s += &format!("- {f}: {n} dependent file(s), {} def(s)\n", w.code[*f].defs.len());
     }
-    s += "## Ownership challenges (<=3)\n";
-    let mut ch: Vec<String> = vec![];
-    for sd in rep.challenges.iter().filter(|x| x.file.as_ref().is_some_and(|f| sel.contains(f))) {
-        let (file, line) = (sd.file.as_deref().unwrap_or(""), sd.line);
-        let a = w.answers.iter().find(|a| a.challenge == sd.id && a.code_fp == sd.code_fp);
-        ch.push(match a {
-            None => format!("- OPEN {} ({}:{}): a catch never rethrows. Why is swallowing safe? `sigil answer`", sd.id, file, line),
-            Some(a) if stamped(&a.answer, &sd.idents) => format!("- STAMPED {} answered {} by {}", sd.id, a.kind, a.by),
-            Some(a) => format!("- {} {} by {}", a.kind, sd.id, a.by),
-        });
-    }
-    ch.sort_by_key(|c| !c.starts_with("- OPEN"));
-    s += &ch.iter().take(3).cloned().collect::<Vec<_>>().join("\n");
-    s += if ch.is_empty() { "none\n" } else { "\n" };
+    // Blocking challenges (rule-bound seeds, erosion) that no non-STAMPED answer has cleared come first and are never
+    // capped; everything else (answered, non-rule-bound) shares the three-line cap. A selected erosion is one of a
+    // selected component: `--component`, a component owning a `--files` file, or any when neither is given.
+    let in_sel = |c: &Challenge| match &c.file {
+        Some(f) => sel.contains(f),
+        None if !o.files.is_empty() => sel.iter().any(|f| w.file_comp.get(f) == Some(&c.comp)),
+        None => o.comp.as_ref().is_none_or(|x| *x == c.comp),
+    };
+    let (blocking, rest): (Vec<&Challenge>, Vec<&Challenge>) =
+        rep.challenges.iter().filter(|c| in_sel(c)).partition(|c| c.blocking && !challenge::cleared(w, c, true));
+    let line = |c: &Challenge, tag: &str| {
+        let a = w.answers.iter().find(|a| a.challenge == c.id && a.code_fp == c.code_fp);
+        match a {
+            None if c.kind == ChallengeKind::Erosion => {
+                let dropped = c.idents.iter().cloned().collect::<Vec<_>>().join(", ");
+                format!("- OPEN {} ({}): facts dropped since base [{dropped}]. Why is dropping them safe? `sigil answer`{tag}", c.id, c.comp)
+            }
+            None => format!("- OPEN {} ({}): a catch never rethrows. Why is swallowing safe? `sigil answer`{tag}", c.id, c.at()),
+            Some(a) if stamped(&a.answer, &c.idents) => format!("- STAMPED {} answered {} by {}{tag}", c.id, a.kind, a.by),
+            Some(a) => format!("- {} {} by {}{tag}", a.kind, c.id, a.by),
+        }
+    };
+    let open_first = |mut v: Vec<String>| {
+        v.sort_by_key(|c| !c.starts_with("- OPEN"));
+        v
+    };
+    let ch = open_first(blocking.iter().map(|c| line(c, " [blocking]")).collect());
+    let others = open_first(rest.iter().map(|c| line(c, "")).collect());
+    s += &format!("## Ownership challenges ({} blocking, shown in full; others <=3)\n", ch.len());
+    let shown: Vec<String> = ch.into_iter().chain(others.into_iter().take(3)).collect();
+    s += &shown.join("\n");
+    s += if shown.is_empty() { "none\n" } else { "\n" };
     // Tag-linked decisions: only `decisions` facets sharing a Tag with the touched facets/symbols.
     let touched: BTreeSet<(String, String)> = if o.files.is_empty() {
         o.comp

@@ -65,22 +65,15 @@ fn main() {
                 r.diags.retain(|d| d.at.starts_with(&c));
             }
             if a.flag("--json") {
-                println!("{}", serde_json::json!({"diags": r.diags, "rules": r.rules}));
+                let rule_counts: serde_json::Map<String, serde_json::Value> = r.rule_counts().iter().map(|(k, n)| (k.to_lowercase(), (*n).into())).collect();
+                println!("{}", serde_json::json!({"diags": r.diags, "rules": r.rules, "rule_counts": rule_counts}));
             } else {
                 for d in &r.diags {
                     println!("{:<5} {:<22} {:<28} {}", format!("{:?}", d.sev), d.code, d.at, d.msg);
                 }
-                println!(
-                    "summary: {} error(s), {} warning(s), {} info | rules: {} proven, {} open, {} unrun, {} refuted, {} conflict",
-                    r.count(Sev::Err),
-                    r.count(Sev::Warn),
-                    r.count(Sev::Info),
-                    r.status_count("Proven"),
-                    r.status_count("Open"),
-                    r.status_count("Unrun"),
-                    r.status_count("Refuted"),
-                    r.status_count("Conflict")
-                );
+                println!("summary: {} error(s), {} warning(s), {} info", r.count(Sev::Err), r.count(Sev::Warn), r.count(Sev::Info));
+                let n = |s: &str| r.status_count(s);
+                println!("rules: {} proven / {} open / {} unrun / {} refuted / {} conflict", n("Proven"), n("Open"), n("Unrun"), n("Refuted"), n("Conflict"));
             }
             exit(if r.count(Sev::Err) > 0 { 1 } else { 0 });
         }

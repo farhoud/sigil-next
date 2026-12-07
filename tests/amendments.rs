@@ -770,3 +770,219 @@ fn a_lone_same_key_downgrade_is_one_err_in_every_mode_and_no_answer_clears_it() 
         assert_eq!((fh.len(), code), (1, 1), "no answer waives a same-key downgrade (gate={gate}): {fh:?}");
     }
 }
+
+// ---- U8: `brief` blocking list and visible rule counts (KTD13, KTD14) ----
+
+/// `base` plus `bound + unbound` exported functions `c0..` each holding a swallowing `catch`; `c0..c{bound}` are bound
+/// to the active rule `r_rooms` (their challenges block), the rest are unbound (non-blocking).
+fn catches(tag: &str, bound: usize, unbound: usize) -> Ws {
+    let ws = base(tag);
+    let mut src = format!("{IMPL}function helper() {{}}\n");
+    for i in 0..bound + unbound {
+        src += &format!("export function c{i}() {{\n  try {{ helper(); }} catch (e) {{ }}\n}}\n");
+    }
+    ws.write("src/rooms/impl.ts", &src);
+    for i in 0..bound {
+        bind_rule(&ws, "r_rooms", &format!("src/rooms/impl.ts::c{i}"));
+    }
+    ws
+}
+
+fn cid(i: usize) -> String {
+    format!("seed:catch-swallow:src/rooms/impl.ts::c{i}")
+}
+
+/// The lines of brief's `## Ownership challenges` section.
+fn challenge_lines(brief: &str) -> Vec<String> {
+    let sec = brief.split("## Ownership challenges").nth(1).unwrap_or_else(|| panic!("no challenges section: {brief}"));
+    sec.lines().skip(1).take_while(|l| !l.starts_with("## ")).filter(|l| !l.is_empty() && *l != "none").map(String::from).collect()
+}
+
+fn brief_of(ws: &Ws, extra: &[&str]) -> Vec<String> {
+    let mut a = vec!["brief"];
+    a.extend(extra);
+    challenge_lines(&ws.run(&a).1)
+}
+
+#[test]
+fn brief_lists_all_four_blocking_challenges_in_full_and_both_non_blocking_ones() {
+    let ws = catches("u8-four-two", 4, 2);
+    let lines = brief_of(&ws, &["--component", "Rooms"]);
+    assert_eq!(lines.len(), 6, "{lines:?}");
+    for i in 0..4 {
+        let l = lines.iter().find(|l| l.contains(&cid(i))).unwrap_or_else(|| panic!("c{i} missing: {lines:?}"));
+        assert!(l.starts_with("- OPEN") && l.contains("[blocking]") && l.contains("src/rooms/impl.ts:"), "{l}");
+    }
+    for i in 4..6 {
+        let l = lines.iter().find(|l| l.contains(&cid(i))).unwrap_or_else(|| panic!("c{i} missing: {lines:?}"));
+        assert!(!l.contains("[blocking]"), "{l}");
+    }
+    assert!(lines[..4].iter().all(|l| l.contains("[blocking]")), "blocking first: {lines:?}");
+}
+
+#[test]
+fn brief_caps_only_the_non_blocking_challenges_at_three() {
+    let ws = catches("u8-cap", 4, 5);
+    let lines = brief_of(&ws, &["--component", "Rooms"]);
+    assert_eq!(lines.len(), 7, "{lines:?}");
+    assert_eq!(lines.iter().filter(|l| l.contains("[blocking]")).count(), 4, "{lines:?}");
+    assert!((0..4).all(|i| lines.iter().any(|l| l.contains(&cid(i)) && l.contains("[blocking]"))), "{lines:?}");
+}
+
+#[test]
+fn a_blocking_challenge_answered_non_stamped_joins_the_capped_group() {
+    const TEXT: &str = "c0 swallows the helper failure on purpose because the caller retries it";
+    let rec = |ws: &Ws, i: usize, text: &str| sigil::brief::record_answer(&ws.root, "Rooms", &cid(i), "DEFENDED", text, tty()).unwrap().1;
+    // capped group {answered c0, u5, u6, u7} has four members: only the three OPEN ones show
+    let ws = catches("u8-answered-cap", 5, 3);
+    assert!(!rec(&ws, 0, TEXT));
+    let lines = brief_of(&ws, &["--component", "Rooms"]);
+    assert_eq!(lines.len(), 7, "{lines:?}");
+    assert_eq!(lines.iter().filter(|l| l.contains("[blocking]")).count(), 4, "{lines:?}");
+    assert!(!lines.iter().any(|l| l.contains(&cid(0))), "the answered one is cut by the cap: {lines:?}");
+    // with room under the cap it shows, unmarked
+    let ws = catches("u8-answered-show", 5, 1);
+    assert!(!rec(&ws, 0, TEXT));
+    let lines = brief_of(&ws, &["--component", "Rooms"]);
+    assert_eq!(lines.len(), 6, "{lines:?}");
+    let l = lines.iter().find(|l| l.contains(&cid(0))).unwrap();
+    assert!(l.contains("DEFENDED") && !l.contains("[blocking]"), "{l}");
+    assert_eq!(lines.iter().filter(|l| l.contains("[blocking]")).count(), 4, "{lines:?}");
+    // a STAMPED answer still blocks under the gate, so it stays in the blocking list
+    assert!(rec(&ws, 1, "this was reviewed carefully and the change is perfectly harmless in every way"));
+    let lines = brief_of(&ws, &["--component", "Rooms"]);
+    let l = lines.iter().find(|l| l.contains(&cid(1))).unwrap();
+    assert!(l.starts_with("- STAMPED") && l.contains("[blocking]"), "{l}");
+    assert_eq!(lines.iter().filter(|l| l.contains("[blocking]")).count(), 4, "{lines:?}");
+}
+
+#[test]
+fn brief_base_shows_an_open_erosion_as_blocking_and_without_base_none() {
+    let (base, head) = pair("u8-erosion");
+    set_rooms_facts(&head, vec![rooms_rule()]);
+    let lines = brief_of(&head, &["--base", root_of(&base)]);
+    let l = lines.iter().find(|l| l.contains(EROSION)).unwrap_or_else(|| panic!("{lines:?}"));
+    assert!(l.starts_with("- OPEN") && l.contains("[blocking]") && l.contains("sigil answer"), "{l}");
+    assert!(brief_of(&head, &[]).iter().all(|l| !l.contains("erosion:")), "no base, no erosion");
+    // scoped to another component's files, Rooms' erosion is not listed; scoped to Rooms it is
+    assert!(brief_of(&head, &["--base", root_of(&base), "--component", "Booking"]).iter().all(|l| !l.contains(EROSION)));
+    assert!(brief_of(&head, &["--base", root_of(&base), "--component", "Rooms"]).iter().any(|l| l.contains(EROSION)));
+    // an answer that cites the dropped facts clears it: it leaves the blocking list and shows as answered
+    assert!(!answer(&head, "DEFENDED", CITES, Some(root_of(&base))).unwrap());
+    let lines = brief_of(&head, &["--base", root_of(&base)]);
+    let l = lines.iter().find(|l| l.contains(EROSION)).unwrap();
+    assert!(l.contains("DEFENDED") && !l.contains("[blocking]"), "{l}");
+    // a STAMPED answer is still blocking
+    assert!(answer(&head, "DEFENDED", CITES_NONE, Some(root_of(&base))).unwrap());
+    let lines = brief_of(&head, &["--base", root_of(&base)]);
+    let l = lines.iter().find(|l| l.contains(EROSION)).unwrap();
+    assert!(l.starts_with("- STAMPED") && l.contains("[blocking]"), "{l}");
+}
+
+#[test]
+fn brief_accepts_a_git_ref_base_through_the_kernel() {
+    // a ref that does not resolve yields empty base rows: no erosion, and brief does not fail
+    let (_, head) = pair("u8-ref");
+    let (code, out, _) = head.run(&["brief", "--base", "no-such-ref"]);
+    assert_eq!(code, 0);
+    assert!(!out.contains("erosion:"), "{out}");
+}
+
+const BOOKING_RULE: &str = "Booking:r_window";
+const LAW4: [&str; 3] = ["LinkedTestUnrun", "RuleRefuted", "RuleConflict"];
+
+fn impl_compiled(tag: &str) -> Ws {
+    let ws = fixture("slotted-implementation", tag);
+    ws.config_components(json!({"Booking": {"scope": ["src/booking.ts"]}}));
+    ws.compile(&impl_golden, &|_, _, _| None);
+    ws
+}
+
+#[test]
+fn check_prints_rule_counts_in_both_modes_and_an_unbound_rule_is_open() {
+    let ws = impl_compiled("u8-counts");
+    for extra in [&["--design-only"][..], &[][..]] {
+        let mut a = vec!["check"];
+        a.extend(extra);
+        let (_, out, _) = ws.run(&a);
+        assert!(out.lines().any(|l| l == "rules: 0 proven / 1 open / 0 unrun / 0 refuted / 0 conflict"), "{extra:?}: {out}");
+    }
+}
+
+#[test]
+fn json_carries_both_the_rules_map_and_rule_counts() {
+    let ws = impl_compiled("u8-json");
+    for extra in [&["--design-only"][..], &[][..]] {
+        let c = ws.check(extra);
+        assert_eq!(c.rule(BOOKING_RULE), "Open", "{extra:?}");
+        assert_eq!(c.v["rule_counts"], json!({"proven": 0, "open": 1, "unrun": 0, "refuted": 0, "conflict": 0}), "{extra:?}: {}", c.v);
+    }
+}
+
+#[test]
+fn design_only_counts_a_fresh_passing_proof_as_proven_without_a_law4_diagnostic() {
+    let ws = impl_compiled("u8-proven");
+    ws.write(BOOKING_TEST, "import { submitBookingRequest } from \"../src/booking\";\ntest(\"smoke\", () => { submitBookingRequest(1, 1); });\n");
+    let t = format!("{BOOKING_TEST}::smoke");
+    let r = ws.apply(&json!({"pack_id": "direct", "items": [{"new": "TestedBy", "comp": "Booking", "rule": "r_window", "test": t}]}).to_string());
+    assert_eq!(r["committed"].as_array().unwrap().len(), 1, "{r}");
+    let proof = |outcome: Option<&str>| {
+        let h = sigil::kernel::World::load(&ws.root).unwrap().dep_closure_hash(BOOKING_TEST);
+        let m = outcome.map(|o| json!({ &t: {"outcome": o, "dep_closure_hash": h} })).unwrap_or(json!({}));
+        ws.write(".sigil/cache/proofs.json", &json!({"tests": m}).to_string());
+    };
+    for (outcome, status, counts, code) in [
+        (Some("Pass"), "Proven", "rules: 1 proven / 0 open / 0 unrun / 0 refuted / 0 conflict", "LinkedTestUnrun"),
+        (None, "Unrun", "rules: 0 proven / 0 open / 1 unrun / 0 refuted / 0 conflict", "LinkedTestUnrun"),
+        (Some("Fail"), "Refuted", "rules: 0 proven / 0 open / 0 unrun / 1 refuted / 0 conflict", "RuleRefuted"),
+    ] {
+        proof(outcome);
+        let c = ws.check(&["--design-only"]);
+        assert_eq!(c.rule(BOOKING_RULE), status, "{:?}", c.all());
+        assert!(LAW4.iter().all(|k| c.of(k).is_empty()), "design-only emits no Law 4 diagnostic: {:?}", c.all());
+        assert!(c.errs_excluding_lint().is_empty(), "{:?}", c.all());
+        let (_, out, _) = ws.run(&["check", "--design-only"]);
+        assert!(out.lines().any(|l| l == counts), "{out}");
+        // the full run still emits it
+        let full = ws.check(&[]);
+        assert_eq!(full.rule(BOOKING_RULE), status);
+        assert_eq!(full.of(code).len(), usize::from(status != "Proven"), "{:?}", full.all());
+    }
+}
+
+#[test]
+fn briefs_own_verification_line_is_unchanged() {
+    let ws = impl_compiled("u8-verif");
+    let (_, out, _) = ws.run(&["brief"]);
+    let line = out.lines().find(|l| l.starts_with("errors ")).unwrap_or_else(|| panic!("{out}"));
+    assert!(line.contains(" · rules proven 0 / open 1 / unrun 0 / refuted 0 / conflict 0 · ratchet entries "), "{line}");
+    assert!(out.contains("## Verification (raw counts)\nerrors "), "{out}");
+}
+
+#[test]
+fn the_removed_gate_switches_appear_in_no_source_file() {
+    fn scan(dir: &std::path::Path, hits: &mut Vec<String>) {
+        for e in std::fs::read_dir(dir).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                if p.file_name().is_some_and(|n| n == "fixtures") {
+                    continue;
+                }
+                scan(&p, hits);
+            } else if p.extension().is_some_and(|x| x == "rs") && !p.ends_with("tests/amendments.rs") {
+                let t = std::fs::read_to_string(&p).unwrap();
+                if ["erosion", "challenge"].iter().any(|w| t.contains(&format!("{w}_gate"))) {
+                    hits.push(p.display().to_string());
+                }
+            }
+        }
+    }
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut hits = vec![];
+    for d in ["src", "tests", "crates"] {
+        if root.join(d).is_dir() {
+            scan(&root.join(d), &mut hits);
+        }
+    }
+    assert!(hits.is_empty(), "{hits:?}");
+}
