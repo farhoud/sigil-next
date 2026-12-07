@@ -97,7 +97,7 @@ impl World {
         parts.sort();
         sha_hex(&[&parts.join("|")])[..16].to_string()
     }
-    /// `file::<title path>`: exact match against the file's parsed test declarations (KTD8).
+    /// `file::<title path>`: exact match against the file's parsed test declarations.
     pub fn test_exists(&self, id: &str) -> bool {
         let Some((f, title)) = id.split_once("::") else { return false };
         self.code.get(f).is_some_and(|ff| ff.has_test(title))
@@ -312,31 +312,59 @@ pub fn resolve_symbol(w: &World, sym: &str) -> Option<SymDef> {
     go(w, f, n, 0)
 }
 
+/// How the stored IR row of one compiled facet fares against the Law 5 validity chain, in the order the chain is checked.
+enum RowVerdict<'a> {
+    /// No stored row for the facet's key.
+    Missing,
+    /// The row's `sha` is not 16 lowercase hex digits.
+    BadSha(&'a IrRow),
+    /// The row's `sha` prefix does not match the facet content.
+    Stale,
+    /// The row fails shape, hollowing or fabrication checks.
+    Invalid(RowError),
+    /// Every row-level check passes: the row feeds relations.
+    Live(&'a IrRow),
+}
+
+/// The one Law 5 classifier behind `check` (which reports every verdict) and `live_rows` (which keeps only `Live`).
+/// The `is_sha16` guard comes before the `sha[..8]` slice it protects.
+fn row_verdict<'a>(w: &'a World, f: &Facet, key: &str, comps: &BTreeSet<String>) -> RowVerdict<'a> {
+    let Some((_, row)) = w.ir.iter().find(|(c, row)| *c == f.comp && row.key == key) else { return RowVerdict::Missing };
+    if !store::is_sha16(&row.sha) {
+        return RowVerdict::BadSha(row);
+    }
+    if row.sha[..8] != f.sha()[..8] {
+        return RowVerdict::Stale;
+    }
+    match store::validate_row(row, f, comps, &w.design.facet_evidence(f)) {
+        Ok(()) => RowVerdict::Live(row),
+        Err(e) => RowVerdict::Invalid(e),
+    }
+}
+
 /// Facets whose stored row passes every row-level check (sha, shape, hollowing, fabrication): the rows that feed relations.
 /// Silent twin of the Law 5 loop in `check`, for callers that need the validated set without diagnostics.
 pub fn live_rows(w: &World) -> Vec<(&Facet, &IrRow)> {
-    let comps: BTreeSet<String> = w.design.comps().map(|c| c.name.clone()).collect();
+    let comps = w.design.comp_names();
     w.design
         .compiled_facets()
-        .filter_map(|f| {
-            let key = f.key();
-            let (_, row) = w.ir.iter().find(|(c, row)| *c == f.comp && row.key == key)?;
-            (store::is_sha16(&row.sha) && row.sha[..8] == f.sha()[..8] && store::validate_row(row, f, &comps, &w.design.facet_evidence(f)).is_ok())
-                .then_some((f, row))
+        .filter_map(|f| match row_verdict(w, f, &f.key(), &comps) {
+            RowVerdict::Live(row) => Some((f, row)),
+            _ => None,
         })
         .collect()
 }
 
-/// STAMPED: `<40` chars or zero identifiers from the challenged code.
+/// STAMPED: fewer than `challenge::MIN_ANSWER_CHARS` chars or zero identifiers from the challenged code.
 pub fn stamped(text: &str, idents: &BTreeSet<String>) -> bool {
-    text.trim().chars().count() < 40 || !idents.iter().any(|i| i.len() > 1 && store::word_in(i, text))
+    text.trim().chars().count() < challenge::MIN_ANSWER_CHARS || !idents.iter().any(|i| i.len() > 1 && store::word_in(i, text))
 }
 
 pub fn check(w: &World, o: &Opts) -> Report {
     let mut r = Report::default();
     let st = Store::new(&w.root);
     let esc = |d: Sev, e: Sev| if o.strict || o.gate { e } else { d };
-    let comps: BTreeSet<String> = w.design.comps().map(|c| c.name.clone()).collect();
+    let comps = w.design.comp_names();
     r.diags.extend(w.design.diags.iter().cloned());
     r.diags.extend(w.scope_diags.iter().cloned());
     r.diags.extend(w.state_errs.iter().map(|e| Diag::new("MalformedStateRow", Sev::Err, e.at.clone(), e.msg.clone())));
@@ -349,42 +377,44 @@ pub fn check(w: &World, o: &Opts) -> Report {
         w.state_errs.iter().filter_map(|e| e.at.strip_prefix("ir/")?.split_once(".jsonl").map(|(c, _)| c.to_string())).collect();
     for f in w.design.compiled_facets() {
         let key = f.key();
-        let Some((_, row)) = w.ir.iter().find(|(c, row)| *c == f.comp && row.key == key) else {
-            r.diags.push(Diag::new("IrStale", Sev::Err, format!("{}:{key}", f.comp), "facet has no compiled IR row (run `sigil sync`)"));
-            blocked.insert(f.comp.clone());
-            continue;
-        };
-        if !store::is_sha16(&row.sha) {
+        // A stored row that cannot be trusted: located at its line in the component's IR file, and it blocks the component.
+        let malformed = |r: &mut Report, blocked: &mut BTreeSet<String>, why: String| {
             let at = format!("ir/{}.jsonl:{}", f.comp, st.ir_line(&f.comp, &key).unwrap_or(0));
-            r.diags.push(Diag::new("MalformedStateRow", Sev::Err, at, format!("{key}: sha `{}` is not 16 lowercase hex digits", row.sha)));
+            r.diags.push(Diag::new("MalformedStateRow", Sev::Err, at, format!("{key}: {why}")));
             blocked.insert(f.comp.clone());
-            continue;
-        }
-        if row.sha[..8] != f.sha()[..8] {
-            r.diags.push(Diag::new("IrStale", Sev::Err, format!("{}:{key}", f.comp), "row sha does not match facet content"));
-            blocked.insert(f.comp.clone());
-            continue;
-        }
-        match store::validate_row(row, f, &comps, &w.design.facet_evidence(f)) {
-            Ok(()) => {}
-            Err(RowError::Hollowed(why)) => {
-                r.diags.push(Diag::new("FactsHollowed", esc(Sev::Warn, Sev::Err), format!("{}:{key}", f.comp), why));
-                continue;
-            }
-            Err(RowError::Fabricated(why)) => {
-                r.diags.push(Diag::new("FabricatedTarget", Sev::Err, format!("{}:{key}", f.comp), why));
-                continue;
-            }
-            Err(RowError::Malformed(why)) => {
-                let at = format!("ir/{}.jsonl:{}", f.comp, st.ir_line(&f.comp, &key).unwrap_or(0));
-                r.diags.push(Diag::new("MalformedStateRow", Sev::Err, at, format!("{key}: {why}")));
+        };
+        let row = match row_verdict(w, f, &key, &comps) {
+            RowVerdict::Missing => {
+                r.diags.push(Diag::new("IrStale", Sev::Err, format!("{}:{key}", f.comp), "facet has no compiled IR row (run `sigil sync`)"));
                 blocked.insert(f.comp.clone());
                 continue;
             }
-        }
+            RowVerdict::BadSha(row) => {
+                malformed(&mut r, &mut blocked, format!("sha `{}` is not 16 lowercase hex digits", row.sha));
+                continue;
+            }
+            RowVerdict::Stale => {
+                r.diags.push(Diag::new("IrStale", Sev::Err, format!("{}:{key}", f.comp), "row sha does not match facet content"));
+                blocked.insert(f.comp.clone());
+                continue;
+            }
+            RowVerdict::Invalid(RowError::Hollowed(why)) => {
+                r.diags.push(Diag::new("FactsHollowed", esc(Sev::Warn, Sev::Err), format!("{}:{key}", f.comp), why));
+                continue;
+            }
+            RowVerdict::Invalid(RowError::Fabricated(why)) => {
+                r.diags.push(Diag::new("FabricatedTarget", Sev::Err, format!("{}:{key}", f.comp), why));
+                continue;
+            }
+            RowVerdict::Invalid(RowError::Malformed(why)) => {
+                malformed(&mut r, &mut blocked, why);
+                continue;
+            }
+            RowVerdict::Live(row) => row,
+        };
         if let Some(b) = base_rows.get(&(f.comp.clone(), key.clone())) {
             if !b.facts.is_empty() && row.facts.is_empty() {
-                // KTD12: a same-key downgrade is Err in every mode and no answer waives it.
+                // A same-key downgrade is Err in every mode and no answer waives it.
                 r.diags.push(Diag::new("FactsHollowed", Sev::Err, format!("{}:{key}", f.comp), "formalized facet downgraded to `unformalized` vs base"));
                 blocked.insert(f.comp.clone());
             }
@@ -398,7 +428,7 @@ pub fn check(w: &World, o: &Opts) -> Report {
         }
     }
 
-    // ---- Erosion (KTD11): a component below its base fact count, cleared only by a TTY answer to `erosion:<Comp>`.
+    // ---- Erosion: a component below its base fact count, cleared only by a TTY answer to `erosion:<Comp>`.
     r.challenges = challenge::produce_with(w, &base_rows, &blocked);
     for c in r.challenges.iter().filter(|c| c.kind == ChallengeKind::Erosion) {
         if !challenge::cleared(w, c, o.gate) {
@@ -563,7 +593,7 @@ pub fn check(w: &World, o: &Opts) -> Report {
             _ => {}
         }
     }
-    // Law 4 statuses in both modes (KTD13): a rule with no bound test is Open, so unbound rules are never invisible.
+    // Law 4 statuses in both modes: a rule with no bound test is Open, so unbound rules are never invisible.
     for (c, ids) in &rules {
         for id in ids {
             r.rules.insert(format!("{c}:{id}"), rule_status(w, c, id));
@@ -745,18 +775,11 @@ struct Breach {
     path: Vec<String>,
 }
 
-/// Law 2.3 visibility on observed imports (`OnlyImporter`, KTD6). Each managed `c` walks its imports bounded at other
+/// Law 2.3 visibility on observed imports (`OnlyImporter`). Each managed `c` walks its imports bounded at other
 /// managed components. A `Prot::Comp(p)` breaches when an edge lands in a file of `p`; a `Prot::Tag` breaches when an
 /// imported name (or any export, for `"*"` and `export *`) resolves through the union-find to a symbol bound by
 /// `Implements` to that Tag. A Tag with no `Implements` binding cannot be enforced in code.
-fn observed_visibility(
-    w: &World,
-    managed: &[&String],
-    only: &[(Prot, Vec<String>, String)],
-    exports: &BTreeMap<String, BTreeSet<String>>,
-    uf: &mut Uf,
-    r: &mut Report,
-) {
+fn observed_visibility(w: &World, managed: &[&String], only: &[(Prot, Vec<String>, String)], exports: &NameSets, uf: &mut Uf, r: &mut Report) {
     if only.is_empty() {
         return;
     }

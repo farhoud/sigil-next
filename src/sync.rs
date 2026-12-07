@@ -115,7 +115,7 @@ pub fn pack_wait(root: &Path, only: Option<&str>, wait: Duration) -> Result<Pack
     let w0 = World::load(root)?;
     let healed = heal(root, &w0);
     let w = if healed > 0 { World::load(root)? } else { w0 };
-    let comps: BTreeSet<String> = w.design.comps().map(|c| c.name.clone()).collect();
+    let comps = w.design.comp_names();
     let mut items: Vec<(String, String, Value)> = vec![]; // (handle, rendered, snapshot)
     let (mut nf, mut nb) = (0, 0);
     for f in w.design.compiled_facets().filter(|f| only.map(|o| o == f.comp).unwrap_or(true)) {
@@ -137,7 +137,10 @@ pub fn pack_wait(root: &Path, only: Option<&str>, wait: Duration) -> Result<Pack
         let Some(comp) = w.design.comp(c) else { continue };
         let iface: BTreeSet<String> = comp.facets.iter().filter(|f| f.contract == "interface").flat_map(|f| f.tags()).collect();
         for tag in iface {
-            let bound = w.bindings.iter().any(|b| matches!(b, Binding::Implements { comp, tag: t, .. } if comp == c && *t == tag && resolve_symbol(&w, match b { Binding::Implements { sym, .. } => sym, _ => "" }).is_some()));
+            let bound = w
+                .bindings
+                .iter()
+                .any(|b| matches!(b, Binding::Implements { comp, tag: t, sym, .. } if comp == c && *t == tag && resolve_symbol(&w, sym).is_some()));
             let pairs = cand_pairs(&w, c, &tag);
             let cands: Vec<String> = pairs.iter().map(|p| p.0.clone()).collect();
             if bound || cands.is_empty() {
@@ -185,7 +188,7 @@ fn upsert<T: serde::Serialize + serde::de::DeserializeOwned + Clone>(
     same: impl Fn(&T) -> bool,
     keep: impl Fn(&T) -> bool,
 ) -> Result<(), String> {
-    let mut rows: Vec<T> = read_jsonl::<T>(path).0.into_iter().filter(|r| !same(r) && keep(r)).collect();
+    let mut rows: Vec<T> = read_jsonl::<T>(path).into_iter().filter(|r| !same(r) && keep(r)).collect();
     rows.push(row);
     write_jsonl(path, &rows).map_err(|e| e.to_string())
 }
@@ -205,7 +208,7 @@ pub fn apply_wait(root: &Path, input: &str, wait: Duration) -> Result<Applied, S
         std::fs::read_to_string(root.join(format!(".sigil/cache/packs/{id}.json"))).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(Value::Null);
     let w = World::load(root)?;
     let st = Store::new(root);
-    let comps: BTreeSet<String> = w.design.comps().map(|c| c.name.clone()).collect();
+    let comps = w.design.comp_names();
     let mut out = Applied::default();
     for it in v["items"].as_array().cloned().unwrap_or_default() {
         let h = it["handle"].as_str().or(it["new"].as_str()).unwrap_or("?").to_string();

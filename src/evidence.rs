@@ -1,4 +1,4 @@
-//! `FabricatedTarget` matcher (R6, KTD3): a `Pkg` or `Path` literal in a row must appear verbatim, as a whole token,
+//! `FabricatedTarget` matcher: a `Pkg` or `Path` literal in a row must appear verbatim, as a whole token,
 //! in the evidence of the facet the row compiles. Deliberately its own small tokenizer: its boundaries glue `/`, `@`
 //! and an internal `:`, which the core tag tokenizer must not. Pure functions; `Design::facet_evidence` supplies the text.
 use crate::store::Target;
@@ -48,6 +48,15 @@ impl Evidence {
                 !want.is_empty() && self.raw.iter().chain(&self.bare).any(|c| norm_path(c) == want)
             }
         }
+    }
+
+    /// The first `Pkg` or `Path` target not supported, as its kind and literal.
+    pub fn first_unsupported<'a>(&self, targets: impl IntoIterator<Item = &'a Target>) -> Option<(&'static str, &'a str)> {
+        targets.into_iter().find_map(|t| match t {
+            Target::Pkg(p) if !self.supports(t) => Some(("Pkg", p.as_str())),
+            Target::Path(p) if !self.supports(t) => Some(("Path", p.as_str())),
+            _ => None,
+        })
     }
 }
 

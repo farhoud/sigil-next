@@ -171,7 +171,6 @@ fn unescape(s: &str) -> String {
     }
 }
 
-#[derive(PartialEq)]
 enum Callee {
     Suite,
     Test,

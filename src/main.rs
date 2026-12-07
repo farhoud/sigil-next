@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::process::exit;
 use std::time::Duration;
 
-/// How long a writer waits for the workspace write lock before exiting 2 with "workspace busy" (R14).
+/// How long a writer waits for the workspace write lock before exiting 2 with "workspace busy".
 const LOCK_WAIT: Duration = lock::DEFAULT_WAIT;
 
 struct Args(Vec<String>);
@@ -76,8 +76,7 @@ fn main() {
                     println!("{:<5} {:<22} {:<28} {}", format!("{:?}", d.sev), d.code, d.at, d.msg);
                 }
                 println!("summary: {} error(s), {} warning(s), {} info", r.count(Sev::Err), r.count(Sev::Warn), r.count(Sev::Info));
-                let n = |s: &str| r.status_count(s);
-                println!("rules: {} proven / {} open / {} unrun / {} refuted / {} conflict", n("Proven"), n("Open"), n("Unrun"), n("Refuted"), n("Conflict"));
+                println!("rules: {}", r.rule_counts().map(|(status, n)| format!("{n} {}", status.to_lowercase())).join(" / "));
             }
             exit(if r.count(Sev::Err) > 0 { 1 } else { 0 });
         }

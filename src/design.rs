@@ -238,6 +238,9 @@ impl Design {
     pub fn comps(&self) -> impl Iterator<Item = &Comp> {
         self.docs.values().flat_map(|d| d.comps.iter())
     }
+    pub fn comp_names(&self) -> BTreeSet<String> {
+        self.comps().map(|c| c.name.clone()).collect()
+    }
     pub fn comp(&self, n: &str) -> Option<&Comp> {
         self.comps().find(|c| c.name == n)
     }

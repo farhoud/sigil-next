@@ -1,4 +1,4 @@
-//! The workspace write lock (KTD15): one advisory file lock at `.sigil/cache/.write.lock` that every writer of
+//! The workspace write lock: one advisory file lock at `.sigil/cache/.write.lock` that every writer of
 //! `.sigil/` takes first, so load, heal and write of one writer never interleave with another's. Readers
 //! (`check`, `brief`, `map`, `fmt --check`) take no lock; they rely on the atomic writes in `store::write_atomic`.
 use std::fs::{File, OpenOptions, TryLockError};
@@ -32,7 +32,8 @@ impl WriteLock {
 /// written by the caller, which the error says.
 pub fn acquire(root: &Path, wait: Duration) -> Result<WriteLock, String> {
     let path = root.join(LOCK_FILE);
-    std::fs::create_dir_all(path.parent().expect("lock file has a parent")).map_err(|e| format!("cannot create {}: {e}", path.parent().unwrap().display()))?;
+    let dir = path.parent().expect("lock file has a parent");
+    std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     let file = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&path).map_err(|e| format!("cannot open {LOCK_FILE}: {e}"))?;
     let start = Instant::now();
     loop {

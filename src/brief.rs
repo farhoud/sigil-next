@@ -19,7 +19,7 @@ fn base_rows(base: &str) -> Vec<(String, IrRow)> {
     if let Ok(rd) = std::fs::read_dir(Path::new(base).join(".sigil/ir")) {
         for e in rd.flatten() {
             let c = e.file_name().to_string_lossy().trim_end_matches(".jsonl").to_string();
-            v.extend(read_jsonl::<IrRow>(&e.path()).0.into_iter().map(|r| (c.clone(), r)));
+            v.extend(read_jsonl::<IrRow>(&e.path()).into_iter().map(|r| (c.clone(), r)));
         }
     }
     v
@@ -35,7 +35,7 @@ fn red_box(w: &World, base: &str, rep: &crate::kernel::Report) -> Option<String>
     let widened = cur_facts.iter().filter(|f| matches!(f, Fact::Allows { .. }) && !old_facts.contains(f)).count()
         + cur_facts.iter().filter(|f| matches!(f, Fact::OnlyImporter { of, allowed, .. } if old_facts.iter().any(|o| matches!(o, Fact::OnlyImporter { of: of2, allowed: a2, .. } if of2 == of && allowed.iter().any(|x| !a2.contains(x)))))).count();
     let b = Path::new(base);
-    let old_waives = read_all_bindings(b).iter().filter(|x| matches!(x, Binding::Waives { .. })).count();
+    let old_waives = Store::new(b).bindings().0.iter().filter(|x| matches!(x, Binding::Waives { .. })).count();
     let waives = w.bindings.iter().filter(|x| matches!(x, Binding::Waives { .. })).count().saturating_sub(old_waives);
     let rat = |m: &BTreeMap<String, crate::store::RatchetEntry>| m.values().map(|e| e.exports.len() + e.imports.len()).sum::<usize>();
     let old_rat: BTreeMap<String, crate::store::RatchetEntry> =
@@ -58,10 +58,6 @@ fn red_box(w: &World, base: &str, rep: &crate::kernel::Report) -> Option<String>
     ];
     let hot: Vec<String> = items.iter().filter(|x| x.1 > 0).map(|x| format!("{} {}", x.0, x.1)).collect();
     (!hot.is_empty()).then(|| format!("!! SPEC EROSION: {}\n", hot.join(" · ")))
-}
-
-fn read_all_bindings(root: &Path) -> Vec<Binding> {
-    Store::new(root).bindings().0
 }
 
 pub fn brief(w: &World, o: &BriefOpts) -> String {
@@ -166,16 +162,12 @@ pub fn brief(w: &World, o: &BriefOpts) -> String {
         }
     }
     s += &format!("({shown} of {total} decisions facets selected)\n");
+    let rules = rep.rule_counts().map(|(status, n)| format!("{} {n}", status.to_lowercase())).join(" / ");
     s += &format!(
-        "## Verification (raw counts)\nerrors {} · warnings {} · info {} · rules proven {} / open {} / unrun {} / refuted {} / conflict {} · ratchet entries {} · waives {} · compiled facets {} ({} unformalized)\n",
+        "## Verification (raw counts)\nerrors {} · warnings {} · info {} · rules {rules} · ratchet entries {} · waives {} · compiled facets {} ({} unformalized)\n",
         rep.count(crate::Sev::Err),
         rep.count(crate::Sev::Warn),
         rep.count(crate::Sev::Info),
-        rep.status_count("Proven"),
-        rep.status_count("Open"),
-        rep.status_count("Unrun"),
-        rep.status_count("Refuted"),
-        rep.status_count("Conflict"),
         w.ratchet.values().map(|e| e.exports.len() + e.imports.len()).sum::<usize>(),
         w.bindings.iter().filter(|b| matches!(b, Binding::Waives { .. })).count(),
         w.design.compiled_facets().count(),
@@ -235,9 +227,10 @@ pub fn record_answer_wait(
         if c != comp || w.design.comp(comp).is_none() {
             return Err(format!("`{challenge}` is not an erosion challenge of a declared component `{comp}`"));
         }
-        if text.trim().chars().count() < 40 {
+        if text.trim().chars().count() < challenge::MIN_ANSWER_CHARS {
             return Err(format!(
-                "erosion answers need at least 40 characters naming the dropped facts and why dropping them is safe (got {})",
+                "erosion answers need at least {} characters naming the dropped facts and why dropping them is safe (got {})",
+                challenge::MIN_ANSWER_CHARS,
                 text.trim().chars().count()
             ));
         }
@@ -248,7 +241,7 @@ pub fn record_answer_wait(
             challenge: challenge.into(),
             code_fp: challenge::fact_fp(&cur),
             kind: kind.into(),
-            by: format!("tty:{user}"),
+            by: format!("{}{user}", challenge::TTY_PREFIX),
             answer: text.into(),
             rule: None,
         };
@@ -260,7 +253,15 @@ pub fn record_answer_wait(
         (None, Some(r)) => (rule_fp(&w, comp, r), Some(r.to_string()), BTreeSet::new()),
         _ => return Err(format!("unknown challenge `{challenge}`")),
     };
-    let a = Answer { comp: comp.into(), challenge: challenge.into(), code_fp, kind: kind.into(), by: format!("tty:{user}"), answer: text.into(), rule };
+    let a = Answer {
+        comp: comp.into(),
+        challenge: challenge.into(),
+        code_fp,
+        kind: kind.into(),
+        by: format!("{}{user}", challenge::TTY_PREFIX),
+        answer: text.into(),
+        rule,
+    };
     let st = stamped(text, &idents);
     store_answer(root, a).map(|a| (a, st))
 }
@@ -268,7 +269,7 @@ pub fn record_answer_wait(
 /// Replace the component's answer to the same challenge, keeping the rest of its ledger.
 fn store_answer(root: &Path, a: Answer) -> Result<Answer, String> {
     let p = Store::new(root).path("answers", &a.comp);
-    let mut rows: Vec<Answer> = read_jsonl::<Answer>(&p).0.into_iter().filter(|r| r.challenge != a.challenge).collect();
+    let mut rows: Vec<Answer> = read_jsonl::<Answer>(&p).into_iter().filter(|r| r.challenge != a.challenge).collect();
     rows.push(a.clone());
     write_jsonl(&p, &rows).map_err(|e| e.to_string())?;
     Ok(a)

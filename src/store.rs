@@ -39,9 +39,9 @@ pub enum Fact {
 }
 
 impl Fact {
-    /// In the erosion fact set (KTD11): every fact except `Exposes` and `Claim`.
+    /// In the erosion fact set: every fact except `Exposes` and `Claim`.
     pub fn erodes(&self) -> bool {
-        !matches!(self, Fact::Exposes { .. } | Fact::Claim { .. })
+        self.structural() || matches!(self, Fact::Rule { .. })
     }
 
     /// Facts that carry dependency/boundary structure (what the name-mention gate wants to see).
@@ -173,9 +173,9 @@ pub fn read_jsonl_lines<T: DeserializeOwned>(p: &Path) -> LineRows<T> {
     (rows, errs)
 }
 
-pub fn read_jsonl<T: DeserializeOwned>(p: &Path) -> (Vec<T>, Vec<String>) {
-    let (rows, errs) = read_jsonl_lines(p);
-    (rows.into_iter().map(|r| r.1).collect(), errs.into_iter().map(|(l, e)| format!("{}:{l}: {e}", p.display())).collect())
+/// The rows of a JSONL file that parse; unparseable lines are dropped.
+pub fn read_jsonl<T: DeserializeOwned>(p: &Path) -> Vec<T> {
+    read_jsonl_lines(p).0.into_iter().map(|r| r.1).collect()
 }
 
 /// Replace `p` with `bytes` through a process-unique sibling temp file and a rename, so a lock-free reader sees the
@@ -398,15 +398,9 @@ pub fn validate_row(row: &IrRow, facet: &Facet, comps: &BTreeSet<String>, eviden
             return Err(RowError::Hollowed(format!("constraints facet names component `{c}` but is `unformalized`")));
         }
     }
-    let literals: Vec<&Target> = row.facts.iter().flat_map(fact_literals).collect();
-    if !literals.is_empty() {
-        let ev = Evidence::new(evidence);
-        if let Some(t) = literals.into_iter().find(|t| !ev.supports(t)) {
-            let (kind, lit) = match t {
-                Target::Pkg(p) => ("Pkg", p),
-                Target::Path(p) => ("Path", p),
-                Target::Comp(c) | Target::Tag { comp: c, .. } => ("Comp", c),
-            };
+    let mut literals = row.facts.iter().flat_map(fact_literals).peekable();
+    if literals.peek().is_some() {
+        if let Some((kind, lit)) = Evidence::new(evidence).first_unsupported(literals) {
             return Err(RowError::Fabricated(format!("{kind} `{lit}` does not appear in this facet's prose, payload or imports")));
         }
     }
