@@ -414,6 +414,32 @@ fn app_golden(comp: &str, contract: &str, prose: &str) -> Option<serde_json::Val
     })
 }
 
+/// `Path` literals in `./x` and `x/**` forms pass the FabricatedTarget gate (`evidence::norm_path`), so the observed
+/// enforcement must normalize them the same way and report the import edge.
+#[test]
+fn test_path_forbid_in_glob_and_dot_forms_matches_code_imports() {
+    let ws = empty_ws("t5-norm", "t5-norm");
+    ws.write("app.sigil", APP);
+    ws.write("src/a/x.ts", "import { u } from \"../util/u\";\nexport function ax() { return u(); }\n");
+    ws.write("src/util/u.ts", "import { y } from \"../b/y\";\nexport function u() { return y(); }\n");
+    ws.write("src/b/y.ts", "export function y() { return 1; }\n");
+    ws.config_components(json!({"CompA": {"scope": ["src/a/**"]}, "CompB": {"scope": ["src/b/**"]}}));
+    let golden = |comp: &str, contract: &str, prose: &str| match (comp, contract) {
+        ("CompA", "constraints") => Some(json!([
+            {"Forbids": {"subject": "CompA", "target": {"Path": "src/b/**"}, "declared_in": "CompA"}},
+            {"Forbids": {"subject": "CompA", "target": {"Path": "./src/util"}, "declared_in": "CompA"}}])),
+        _ => app_golden(comp, contract, prose),
+    };
+    assert_eq!(ws.compile(&golden, &|_, _, _| None).fallbacks, 0);
+    let c = ws.check(&[]);
+    assert!(c.of("FabricatedTarget").is_empty(), "the forms pass the gate: {:?}", c.all());
+    let fd: Vec<String> = c.of("ForbiddenDependency").into_iter().map(|d| d.2).collect();
+    assert_eq!(fd.len(), 2, "one observed edge per Path forbid: {:?}", c.all());
+    assert!(fd.iter().any(|m| m.ends_with("src/b/y.ts (forbidden by CompA)")), "{fd:?}");
+    assert!(fd.iter().any(|m| m.starts_with("src/a/x.ts -> src/util/u.ts") && m.ends_with("(forbidden by CompA)")), "{fd:?}");
+    assert_eq!(c.code, 1);
+}
+
 #[test]
 fn test_tpath_promotion_and_intra_union() {
     // --- CompA -> Unmanaged -> CompB: TComp AND TPath bans fire, and stay red after promotion

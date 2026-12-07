@@ -73,6 +73,22 @@ fn malformed(c: &Chk, at: &str, needle: &str) {
 }
 
 #[test]
+fn check_component_keeps_malformed_state_rows_of_that_component() {
+    // `--component` filters by component, not by location prefix: rows of `bindings/` and `answers/` are located at
+    // `<dir>/<Comp>.jsonl:N` and must still be reported (and still fail the exit code).
+    for (dir, body) in [("bindings", "{\"kind\":\"Waives\",\"comp\":\"Booking\",\"sym\":\"a::b\",\"group\":\"g\"}\n{not json\n"), ("answers", "\n{not json\n")]
+    {
+        let ws = compiled(&format!("comp-filter-{dir}"));
+        ws.write(&format!(".sigil/{dir}/Booking.jsonl"), body);
+        let c = ws.check(&["--design-only", "--component", "Booking"]);
+        malformed(&c, &format!("{dir}/Booking.jsonl:2"), "");
+        // another component's filter does not show Booking's rows
+        let other = ws.check(&["--design-only", "--component", "Rooms"]);
+        assert!(other.of("MalformedStateRow").is_empty(), "{dir}: {:?}", other.all());
+    }
+}
+
+#[test]
 fn bare_facts_row_is_malformed_not_stale() {
     let ws = compiled("bare");
     clean(&ws);

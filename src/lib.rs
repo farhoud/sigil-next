@@ -35,6 +35,13 @@ impl Diag {
     pub fn new(code: &str, sev: Sev, at: impl Into<String>, msg: impl Into<String>) -> Diag {
         Diag { code: code.into(), sev, at: at.into(), msg: msg.into() }
     }
+
+    /// Whether this diagnostic is located in component `comp`: `at` is `<Comp>` or `<Comp>:..` (design findings), or
+    /// `<dir>/<Comp>.jsonl:<line>` (state-folder rows). `Book` never matches `Booking`.
+    pub fn in_component(&self, comp: &str) -> bool {
+        let named = |s: &str| s.strip_prefix(comp).is_some_and(|rest| !rest.starts_with(|c: char| c.is_alphanumeric() || c == '_'));
+        named(&self.at) || self.at.split_once('/').is_some_and(|(dir, rest)| matches!(dir, "ir" | "bindings" | "answers") && named(rest))
+    }
 }
 
 pub fn sha_hex(parts: &[&str]) -> String {

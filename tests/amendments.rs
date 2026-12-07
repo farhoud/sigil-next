@@ -544,7 +544,7 @@ fn report_challenges_are_the_one_list_brief_and_answer_read() {
     let ws = with_catch("u6-report");
     bind_rule(&ws, "r_rooms", "src/rooms/impl.ts::risky");
     let w = sigil::kernel::World::load(&ws.root).unwrap();
-    let rep = sigil::kernel::check(&w, &sigil::kernel::Opts::default());
+    let rep = sigil::kernel::check(&w, &sigil::kernel::Opts::default()).unwrap();
     assert_eq!(rep.challenges.len(), 1);
     let c = &rep.challenges[0];
     assert_eq!((c.id.as_str(), c.comp.as_str(), c.blocking), (RISKY_ID, "Rooms", true));
@@ -879,13 +879,67 @@ fn brief_base_shows_an_open_erosion_as_blocking_and_without_base_none() {
     assert!(l.starts_with("- STAMPED") && l.contains("[blocking]"), "{l}");
 }
 
+/// `git init` + commit of the workspace as it stands (the commit is the `--base HEAD` snapshot).
+fn commit_all(ws: &Ws) {
+    for args in [&["init", "-q"][..], &["add", "-A"], &["commit", "-qm", "base"]] {
+        let o = std::process::Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).current_dir(&ws.root).output().unwrap();
+        assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+    }
+}
+
 #[test]
 fn brief_accepts_a_git_ref_base_through_the_kernel() {
-    // a ref that does not resolve yields empty base rows: no erosion, and brief does not fail
+    // the committed workspace is the base; dropping Rooms' facts in the working tree opens erosion against `HEAD`
     let (_, head) = pair("u8-ref");
-    let (code, out, _) = head.run(&["brief", "--base", "no-such-ref"]);
-    assert_eq!(code, 0);
-    assert!(!out.contains("erosion:"), "{out}");
+    commit_all(&head);
+    set_rooms_facts(&head, vec![rooms_rule()]);
+    let lines = brief_of(&head, &["--base", "HEAD"]);
+    let l = lines.iter().find(|l| l.contains(EROSION)).unwrap_or_else(|| panic!("{lines:?}"));
+    assert!(l.starts_with("- OPEN") && l.contains("[blocking]"), "{l}");
+}
+
+#[test]
+fn an_unresolvable_base_fails_closed_everywhere() {
+    let (_, head) = pair("u8-badref");
+    commit_all(&head);
+    set_rooms_facts(&head, vec![rooms_rule()]);
+    for args in [
+        &["brief", "--base", "no-such-ref"][..],
+        &["check", "--gate", "--base", "no-such-ref"],
+        &["check", "--base", "no-such-ref"],
+        &["check", "--design-only", "--gate", "--base", "no-such-ref"],
+        &["brief", "--base", "--sneaky"],
+        &["brief", "--base", "/no/such/dir"],
+    ] {
+        let (code, out, err) = head.run(args);
+        assert_eq!(code, 2, "{args:?}: {out} {err}");
+        assert!(err.contains("does not resolve"), "{args:?}: {err}");
+    }
+    // `answer --base` with an unresolvable base is an error, and writes nothing
+    let r = answer(&head, "DEFENDED", CITES, Some("no-such-ref"));
+    assert!(r.as_ref().is_err_and(|e| e.contains("does not resolve")), "{r:?}");
+    assert!(!head.root.join(".sigil/answers/Rooms.jsonl").exists());
+    let (code, _, err) = head.run(&["answer", "Rooms", EROSION, "--kind", "DEFENDED", "--text", CITES, "--base", "no-such-ref"]);
+    assert_eq!(code, 2, "{err}");
+    // a library caller gets Err from `check` too
+    let w = sigil::kernel::World::load(&head.root).unwrap();
+    let r = sigil::kernel::check(&w, &sigil::kernel::Opts { base: Some("no-such-ref".into()), ..Default::default() });
+    assert!(r.is_err_and(|e| e.contains("does not resolve")));
+    // a resolvable ref still works: the erosion shows as a warning without --gate and an error with it
+    let c = head.check(&["--design-only", "--base", "HEAD"]);
+    assert_eq!((c.of("FactsHollowed").len(), c.code), (1, 0), "{:?}", c.all());
+    assert_eq!(head.check(&["--design-only", "--gate", "--base", "HEAD"]).code, 1);
+}
+
+#[test]
+fn a_component_missing_from_a_readable_git_base_is_new_not_an_error() {
+    let (_, head) = pair("u8-newcomp");
+    let ir = head.read(".sigil/ir/Calendar.jsonl");
+    std::fs::remove_file(head.root.join(".sigil/ir/Calendar.jsonl")).unwrap();
+    commit_all(&head);
+    head.write(".sigil/ir/Calendar.jsonl", &ir);
+    let (code, _, err) = head.run(&["check", "--design-only", "--gate", "--base", "HEAD"]);
+    assert_eq!(code, 0, "{err}");
 }
 
 const BOOKING_RULE: &str = "Booking:r_window";

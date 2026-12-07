@@ -64,9 +64,9 @@ fn main() {
             if o.gate && o.base.is_none() {
                 die("--gate requires --base <dir-or-ref>");
             }
-            let mut r = kernel::check(&w, &o);
+            let mut r = kernel::check(&w, &o).unwrap_or_else(|e| die(&e));
             if let Some(c) = a.val("--component") {
-                r.diags.retain(|d| d.at.starts_with(&c));
+                r.diags.retain(|d| d.in_component(&c));
             }
             if a.flag("--json") {
                 let rule_counts: serde_json::Map<String, serde_json::Value> = r.rule_counts().iter().map(|(k, n)| (k.to_lowercase(), (*n).into())).collect();
@@ -122,7 +122,10 @@ fn main() {
         "brief" => {
             let w = kernel::World::load(&root).unwrap_or_else(|e| die(&e));
             let files = a.val("--files").map(|f| f.split(',').map(String::from).collect()).unwrap_or_default();
-            print!("{}", brief::brief(&w, &brief::BriefOpts { comp: a.val("--component"), files, base: a.val("--base") }));
+            match brief::brief(&w, &brief::BriefOpts { comp: a.val("--component"), files, base: a.val("--base") }) {
+                Ok(s) => print!("{s}"),
+                Err(e) => die(&e),
+            }
         }
         "fmt" => {
             let json = match a.val("--format").as_deref() {

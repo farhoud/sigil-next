@@ -20,7 +20,7 @@ fn tokens(text: &str) -> impl Iterator<Item = &str> {
 }
 
 /// `Path` comparison form: a leading `./` and one trailing `/**`, `/*` or `/` dropped.
-fn norm_path(p: &str) -> &str {
+pub fn norm_path(p: &str) -> &str {
     let p = p.strip_prefix("./").unwrap_or(p);
     ["/**", "/*", "/"].iter().find_map(|s| p.strip_suffix(s)).unwrap_or(p)
 }

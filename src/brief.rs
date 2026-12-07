@@ -10,7 +10,7 @@ use std::path::Path;
 pub struct BriefOpts {
     pub comp: Option<String>,
     pub files: Vec<String>,
-    /// Previous workspace snapshot (directory) for Diff Mode. (Git ranges are not implemented in the spike.)
+    /// Previous workspace snapshot for Diff Mode: a directory or a git ref (an unresolvable base is an error).
     pub base: Option<String>,
 }
 
@@ -60,8 +60,8 @@ fn red_box(w: &World, base: &str, rep: &crate::kernel::Report) -> Option<String>
     (!hot.is_empty()).then(|| format!("!! SPEC EROSION: {}\n", hot.join(" · ")))
 }
 
-pub fn brief(w: &World, o: &BriefOpts) -> String {
-    let rep = check(w, &Opts { design_only: w.code.is_empty(), base: o.base.clone(), ..Default::default() });
+pub fn brief(w: &World, o: &BriefOpts) -> Result<String, String> {
+    let rep = check(w, &Opts { design_only: w.code.is_empty(), base: o.base.clone(), ..Default::default() })?;
     let mut s = String::new();
     if let Some(b) = &o.base {
         if let Some(rb) = red_box(w, b, &rep) {
@@ -173,7 +173,7 @@ pub fn brief(w: &World, o: &BriefOpts) -> String {
         w.design.compiled_facets().count(),
         w.ir.iter().filter(|(_, r)| r.unformalized.is_some()).count(),
     );
-    s
+    Ok(s)
 }
 
 pub enum Origin {
@@ -223,6 +223,8 @@ pub fn record_answer_wait(
         return Err(format!("kind must be one of {KINDS:?}"));
     }
     let w = World::load(root)?;
+    // An unreadable `--base` is an error for every answer, not only an erosion one.
+    let base_rows = base.map(|b| base_ir(&w, b)).transpose()?;
     if let Some(c) = challenge.strip_prefix("erosion:") {
         if c != comp || w.design.comp(comp).is_none() {
             return Err(format!("`{challenge}` is not an erosion challenge of a declared component `{comp}`"));
@@ -235,7 +237,7 @@ pub fn record_answer_wait(
             ));
         }
         let cur = challenge::current_facts(&w, comp);
-        let st = base.is_some_and(|b| stamped(text, &challenge::dropped_idents(&challenge::base_facts(&base_ir(&w, b), comp), &cur)));
+        let st = base_rows.as_ref().is_some_and(|rows| stamped(text, &challenge::dropped_idents(&challenge::base_facts(rows, comp), &cur)));
         let a = Answer {
             comp: comp.into(),
             challenge: challenge.into(),

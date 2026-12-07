@@ -3,6 +3,7 @@
 use crate::challenge::{self, Challenge, ChallengeKind};
 use crate::config::{self, glob, Config, Strict};
 use crate::design::{Design, Facet};
+use crate::evidence;
 use crate::store::{self, Answer, Binding, Fact, IrRow, Proof, Prot, RatchetEntry, RowError, StateErr, Store, Target};
 use crate::ts::{self, FileFacts};
 use crate::{sha_hex, Diag, Sev};
@@ -212,7 +213,7 @@ pub fn cycles(g: &Graph) -> Vec<Vec<String>> {
 fn tkey(t: &Target) -> String {
     match t {
         Target::Comp(c) => format!("Comp:{c}"),
-        Target::Path(p) => format!("Path:{p}"),
+        Target::Path(p) => format!("Path:{}", evidence::norm_path(p)),
         Target::Pkg(p) => format!("Pkg:{p}"),
         Target::Tag { comp, tag } => format!("Tag:{comp}:{tag}"),
     }
@@ -360,7 +361,8 @@ pub fn stamped(text: &str, idents: &BTreeSet<String>) -> bool {
     text.trim().chars().count() < challenge::MIN_ANSWER_CHARS || !idents.iter().any(|i| i.len() > 1 && store::word_in(i, text))
 }
 
-pub fn check(w: &World, o: &Opts) -> Report {
+/// Err only when `o.base` cannot be resolved (see `base_ir`): a gate must never pass on a base it could not read.
+pub fn check(w: &World, o: &Opts) -> Result<Report, String> {
     let mut r = Report::default();
     let st = Store::new(&w.root);
     let esc = |d: Sev, e: Sev| if o.strict || o.gate { e } else { d };
@@ -370,7 +372,7 @@ pub fn check(w: &World, o: &Opts) -> Report {
     r.diags.extend(w.state_errs.iter().map(|e| Diag::new("MalformedStateRow", Sev::Err, e.at.clone(), e.msg.clone())));
 
     // ---- Law 5: prose-to-IR coherence + anti-hollowing; only validated rows feed the relations.
-    let base_rows = o.base.as_deref().map(|b| base_ir(w, b)).unwrap_or_default();
+    let base_rows = o.base.as_deref().map(|b| base_ir(w, b)).transpose()?.unwrap_or_default();
     let mut facts: Vec<(String, Fact)> = vec![];
     // Components whose ingest already fails (`IrStale`, `MalformedStateRow` on their IR, a same-key downgrade): erosion defers to them.
     let mut blocked: BTreeSet<String> =
@@ -600,12 +602,12 @@ pub fn check(w: &World, o: &Opts) -> Report {
         }
     }
     if o.design_only {
-        return finish(r);
+        return Ok(finish(r));
     }
 
     // ---- Relations I: observed code facts.
     let prefixes: BTreeSet<String> =
-        forbids.iter().filter_map(|(_, t, _)| if let Target::Path(p) = t { Some(p.trim_end_matches('/').to_string()) } else { None }).collect();
+        forbids.iter().filter_map(|(_, t, _)| if let Target::Path(p) = t { Some(evidence::norm_path(p).to_string()) } else { None }).collect();
     let managed: Vec<&String> = w.cfg.comps.keys().filter(|c| w.managed(c)).collect();
     let mut direct: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut obs: Graph = Graph::new();
@@ -765,7 +767,7 @@ pub fn check(w: &World, o: &Opts) -> Report {
         }
     }
     r.diags.extend(open);
-    finish(r)
+    Ok(finish(r))
 }
 
 /// An observed visibility breach keyed by (importer, owner, tag): the allowed set, declaring components, first observed path.
@@ -964,20 +966,41 @@ pub fn rule_fp(w: &World, c: &str, id: &str) -> String {
 /// Stored rows of `--base` (a directory or a git ref) by `(comp, key)`, for the components of the current design.
 pub type BaseRows = BTreeMap<(String, String), IrRow>;
 
-pub fn base_ir(w: &World, base: &str) -> BaseRows {
+/// Read the base rows, failing closed: a base that does not resolve (or cannot be read) is an `Err`, never an empty
+/// set, because an empty base silently turns erosion and the same-key downgrade check off. Only a component whose
+/// `.sigil/ir/<Comp>.jsonl` is absent from an otherwise readable base is "new" (no rows).
+pub fn base_ir(w: &World, base: &str) -> Result<BaseRows, String> {
+    let unresolved = |why: &str| format!("--base {base} does not resolve ({why})");
+    let dir = Path::new(base).is_dir();
+    if !dir {
+        if base.starts_with('-') {
+            return Err(unresolved("not a directory, and a git ref cannot start with `-`"));
+        }
+        let ok = git(&w.root, &["rev-parse", "--verify", "--quiet", "--end-of-options", &format!("{base}^{{commit}}")])
+            .map_err(|e| unresolved(&format!("cannot run git: {e}")))?;
+        if !ok.status.success() {
+            return Err(unresolved("not a directory and not a git commit"));
+        }
+    }
     let mut m = BTreeMap::new();
     for c in w.design.comps() {
-        let text = if Path::new(base).is_dir() {
-            std::fs::read_to_string(Path::new(base).join(format!(".sigil/ir/{}.jsonl", c.name))).unwrap_or_default()
+        let rel = format!(".sigil/ir/{}.jsonl", c.name);
+        let text = if dir {
+            match std::fs::read_to_string(Path::new(base).join(&rel)) {
+                Ok(t) => t,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+                Err(e) => return Err(format!("--base {base}: cannot read {rel}: {e}")),
+            }
         } else {
-            std::process::Command::new("git")
-                .arg("-C")
-                .arg(&w.root)
-                .arg("show")
-                .arg(format!("{base}:.sigil/ir/{}.jsonl", c.name))
-                .output()
-                .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
-                .unwrap_or_default()
+            // `./` anchors the path at `--root`, so a root below the git toplevel still finds its own `.sigil`.
+            let o = git(&w.root, &["show", &format!("{base}:./{rel}")]).map_err(|e| format!("--base {base}: cannot run git: {e}"))?;
+            if o.status.success() {
+                String::from_utf8_lossy(&o.stdout).into_owned()
+            } else if String::from_utf8_lossy(&o.stderr).lines().any(|l| l.contains("does not exist in") || l.contains("exists on disk, but not in")) {
+                String::new()
+            } else {
+                return Err(format!("--base {base}: `git show` of {rel} failed: {}", String::from_utf8_lossy(&o.stderr).trim()));
+            }
         };
         for l in text.lines().filter(|l| !l.trim().is_empty()) {
             if let Ok(row) = serde_json::from_str::<IrRow>(l) {
@@ -985,5 +1008,10 @@ pub fn base_ir(w: &World, base: &str) -> BaseRows {
             }
         }
     }
-    m
+    Ok(m)
+}
+
+/// `git -C <root> <args>` with a fixed locale so its "missing path" wording can be matched.
+fn git(root: &Path, args: &[&str]) -> std::io::Result<std::process::Output> {
+    std::process::Command::new("git").env("LC_ALL", "C").arg("-C").arg(root).args(args).output()
 }
