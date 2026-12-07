@@ -1,7 +1,8 @@
 //! Plain deterministic verification kernel (OLOG.md v0.3): 6 objects, 9 relations, Belnap polarity.
 //! Objects: Comp/Tag/Rule = strings, Sym = `file::name`, Target = `store::Target`, Test = `file::title`.
+use crate::challenge::{self, Challenge};
 use crate::config::{self, glob, Config, Strict};
-use crate::design::Design;
+use crate::design::{Design, Facet};
 use crate::store::{self, Answer, Binding, Fact, IrRow, Proof, Prot, RatchetEntry, RowError, StateErr, Store, Target};
 use crate::ts::{self, FileFacts};
 use crate::{sha_hex, Diag, Sev};
@@ -108,6 +109,8 @@ pub struct Report {
     pub diags: Vec<Diag>,
     /// `Comp:rule` → Open | Proven | Refuted | Conflict | Unrun
     pub rules: BTreeMap<String, &'static str>,
+    /// Every challenge from the one producer (`challenge::produce`), open or answered; filled in both `check` modes.
+    pub challenges: Vec<Challenge>,
 }
 
 impl Report {
@@ -277,32 +280,43 @@ pub fn anchor_fp(root: &Path, file: &str, a: usize, b: usize) -> Option<String> 
     Some(fp_lines(&std::fs::read_to_string(root.join(file)).ok()?, a, b))
 }
 
-pub struct Seed {
-    pub comp: String,
-    pub id: String,
-    pub fp: String,
+/// A symbol resolved to the definition behind it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SymDef {
     pub file: String,
-    pub line: usize,
-    pub idents: BTreeSet<String>,
+    pub name: String,
+    /// `norm_ast_hash` of the definition.
+    pub h: String,
 }
 
-pub fn seeds(w: &World) -> Vec<Seed> {
-    let mut v = vec![];
-    for (f, c) in &w.file_comp {
-        let ff = &w.code[f];
-        for (line, enc) in &ff.catches {
-            let d = ff.defs.iter().find(|d| d.name == *enc);
-            v.push(Seed {
-                comp: c.clone(),
-                id: format!("seed:catch-swallow:{f}::{enc}"),
-                fp: d.map(|d| d.h.clone()).unwrap_or_else(|| ff.hash[..8].to_string()),
-                file: f.clone(),
-                line: *line,
-                idents: d.map(|d| d.idents.clone()).unwrap_or_default(),
-            });
+/// Resolve `file::name` to its definition, following export aliases (`export { a as b }`) and re-exports
+/// (`export { a } from`). Shared by rule-bound challenge seeds, bind handles and auto-heal.
+pub fn resolve_symbol(w: &World, sym: &str) -> Option<SymDef> {
+    fn go(w: &World, f: &str, n: &str, depth: usize) -> Option<SymDef> {
+        let ff = w.code.get(f)?;
+        if let Some((_, orig, spec)) = ff.reexports.iter().find(|r| r.0 == n) {
+            return if depth < 8 { go(w, &ts::resolve(f, spec, &w.code)?, orig, depth + 1) } else { None };
         }
+        let local = ff.exports.iter().find(|e| e.0 == n).map(|e| e.1.as_str()).unwrap_or(n);
+        ff.defs.iter().find(|d| d.name == local).map(|d| SymDef { file: f.to_string(), name: d.name.clone(), h: d.h.clone() })
     }
-    v
+    let (f, n) = sym.split_once("::")?;
+    go(w, f, n, 0)
+}
+
+/// Facets whose stored row passes every row-level check (sha, shape, hollowing, fabrication): the rows that feed relations.
+/// Silent twin of the Law 5 loop in `check`, for callers that need the validated set without diagnostics.
+pub fn live_rows(w: &World) -> Vec<(&Facet, &IrRow)> {
+    let comps: BTreeSet<String> = w.design.comps().map(|c| c.name.clone()).collect();
+    w.design
+        .compiled_facets()
+        .filter_map(|f| {
+            let key = f.key();
+            let (_, row) = w.ir.iter().find(|(c, row)| *c == f.comp && row.key == key)?;
+            (store::is_sha16(&row.sha) && row.sha[..8] == f.sha()[..8] && store::validate_row(row, f, &comps, &w.design.facet_evidence(f)).is_ok())
+                .then_some((f, row))
+        })
+        .collect()
 }
 
 /// STAMPED: `<40` chars or zero identifiers from the challenged code.
@@ -311,7 +325,7 @@ pub fn stamped(text: &str, idents: &BTreeSet<String>) -> bool {
 }
 
 pub fn check(w: &World, o: &Opts) -> Report {
-    let mut r = Report::default();
+    let mut r = Report { challenges: challenge::produce(w), ..Default::default() };
     let st = Store::new(&w.root);
     let esc = |d: Sev, e: Sev| if o.strict || o.gate { e } else { d };
     let comps: BTreeSet<String> = w.design.comps().map(|c| c.name.clone()).collect();
@@ -705,19 +719,21 @@ pub fn check(w: &World, o: &Opts) -> Report {
         }
     }
 
-    // Deterministic-seed challenges.
-    for s in seeds(w) {
-        let ans = w.answers.iter().find(|a| a.comp == s.comp && a.challenge == s.id && a.code_fp == s.fp);
-        let cleared = ans.map(|a| a.kind != "REFUTED" && !(o.gate && stamped(&a.answer, &s.idents))).unwrap_or(false);
+    // Challenges: only a blocking one (rule-bound seed) is `Err` under `--gate`; the rest are Info.
+    let mut open = vec![];
+    for c in &r.challenges {
+        let ans = w.answers.iter().find(|a| a.comp == c.comp && a.challenge == c.id && a.code_fp == c.code_fp);
+        let cleared = ans.map(|a| a.kind != "REFUTED" && !(o.gate && stamped(&a.answer, &c.idents))).unwrap_or(false);
         if !cleared {
-            r.diags.push(Diag::new(
-                "ChallengeOpen",
-                if o.gate { Sev::Err } else { Sev::Info },
-                format!("{}:{}", s.file, s.line),
-                format!("{} unanswered (non-rethrowing catch)", s.id),
-            ));
+            let msg = if c.blocking {
+                format!("{} unanswered (non-rethrowing catch in a rule-bound symbol)", c.id)
+            } else {
+                format!("{} unanswered (non-rethrowing catch)", c.id)
+            };
+            open.push(Diag::new("ChallengeOpen", if o.gate && c.blocking { Sev::Err } else { Sev::Info }, c.at(), msg));
         }
     }
+    r.diags.extend(open);
     finish(r)
 }
 

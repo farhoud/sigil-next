@@ -368,6 +368,13 @@ fn test_anti_gaming_hollowing_and_answers() {
     let ws = fixture("slotted-implementation", "t4d");
     ws.config_components(json!({"Booking": {"scope": ["src/booking.ts"]}}));
     ws.write("src/booking.ts", &(ws.read("src/booking.ts") + "\nfunction doThing() {}\nexport function risky() {\n  try { doThing(); } catch (e) { }\n}\n"));
+    // `catch_swallow` blocks only inside a rule-bound symbol: compile so `r_window` is active, then bind `risky` to it
+    let st = ws.compile(&impl_golden, &impl_bind);
+    assert_eq!(st.fallbacks, 0, "{st:?}");
+    let r = ws.apply(
+        &json!({"pack_id": "direct", "items": [{"new": "ImplementsRule", "comp": "Booking", "rule": "r_window", "sym": "src/booking.ts::risky"}]}).to_string(),
+    );
+    assert_eq!(r["committed"].as_array().unwrap().len(), 1, "{r}");
     let ch = "seed:catch-swallow:src/booking.ts::risky";
     let (code, _, err) =
         ws.run(&["answer", "Booking", ch, "--kind", "DEFENDED", "--text", "risky swallows the doThing failure on purpose because upstream retries"]);

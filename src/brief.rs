@@ -1,5 +1,6 @@
 //! `sigil brief` (Risk-First, zero composite scores) and `sigil answer` (TTY-gated human ownership ledger).
-use crate::kernel::{check, rule_fp, seeds, stamped, Opts, World};
+use crate::challenge;
+use crate::kernel::{check, rule_fp, stamped, Opts, World};
 use crate::store::{read_jsonl, write_jsonl, Answer, Binding, Fact, IrRow, Store};
 use crate::ts;
 use std::collections::{BTreeMap, BTreeSet};
@@ -40,8 +41,11 @@ fn red_box(w: &World, base: &str, rep: &crate::kernel::Report) -> Option<String>
     let old_rat: BTreeMap<String, crate::store::RatchetEntry> =
         std::fs::read_to_string(b.join(".sigil/ratchet.lock")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
     let growth = rat(&w.ratchet).saturating_sub(rat(&old_rat));
-    let ss = seeds(w);
-    let stamp = w.answers.iter().filter(|a| stamped(&a.answer, ss.iter().find(|s| s.id == a.challenge).map(|s| &s.idents).unwrap_or(&BTreeSet::new()))).count();
+    let stamp = w
+        .answers
+        .iter()
+        .filter(|a| stamped(&a.answer, rep.challenges.iter().find(|c| c.id == a.challenge).map(|c| &c.idents).unwrap_or(&BTreeSet::new())))
+        .count();
     let unrun = rep.status_count("Unrun");
     let items = [
         ("Rules/Forbids dropped", dropped),
@@ -105,10 +109,11 @@ pub fn brief(w: &World, o: &BriefOpts) -> String {
     }
     s += "## Ownership challenges (<=3)\n";
     let mut ch: Vec<String> = vec![];
-    for sd in seeds(w).iter().filter(|x| sel.contains(&x.file)) {
-        let a = w.answers.iter().find(|a| a.challenge == sd.id && a.code_fp == sd.fp);
+    for sd in rep.challenges.iter().filter(|x| x.file.as_ref().is_some_and(|f| sel.contains(f))) {
+        let (file, line) = (sd.file.as_deref().unwrap_or(""), sd.line);
+        let a = w.answers.iter().find(|a| a.challenge == sd.id && a.code_fp == sd.code_fp);
         ch.push(match a {
-            None => format!("- OPEN {} ({}:{}): a catch never rethrows. Why is swallowing safe? `sigil answer`", sd.id, sd.file, sd.line),
+            None => format!("- OPEN {} ({}:{}): a catch never rethrows. Why is swallowing safe? `sigil answer`", sd.id, file, line),
             Some(a) if stamped(&a.answer, &sd.idents) => format!("- STAMPED {} answered {} by {}", sd.id, a.kind, a.by),
             Some(a) => format!("- {} {} by {}", a.kind, sd.id, a.by),
         });
@@ -178,9 +183,9 @@ pub fn record_answer(root: &Path, comp: &str, challenge: &str, kind: &str, text:
         return Err(format!("kind must be one of {KINDS:?}"));
     }
     let w = World::load(root)?;
-    let sd = seeds(&w).into_iter().find(|s| s.comp == comp && s.id == challenge);
+    let sd = challenge::find(&w, comp, challenge);
     let (code_fp, rule, idents) = match (&sd, challenge.strip_prefix("rule:")) {
-        (Some(s), _) => (s.fp.clone(), None, s.idents.clone()),
+        (Some(s), _) => (s.code_fp.clone(), None, s.idents.clone()),
         (None, Some(r)) => (rule_fp(&w, comp, r), Some(r.to_string()), BTreeSet::new()),
         _ => return Err(format!("unknown challenge `{challenge}`")),
     };

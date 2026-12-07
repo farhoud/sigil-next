@@ -390,3 +390,173 @@ fn tested_by_each_and_substitution_titles_are_not_indexed() {
     bind_test(&ws, &format!("{BOOKING_TEST}::plain"));
     assert!(broken_tests(&ws).is_empty());
 }
+
+// ---- U6: challenge producer and rule-bound `catch` (KTD9, KTD10) ----
+
+const RISKY: &str = "function helper() {}\nexport function risky() {\n  try { helper(); } catch (e) { }\n}\n";
+const RISKY_ID: &str = "seed:catch-swallow:src/rooms/impl.ts::risky";
+
+/// `base` plus a swallowing `catch` inside `risky` (unbound until a test binds it).
+fn with_catch(tag: &str) -> Ws {
+    let ws = base(tag);
+    ws.write("src/rooms/impl.ts", &format!("{IMPL}{RISKY}"));
+    ws
+}
+
+fn bind_new(ws: &Ws, item: Value) {
+    let r = ws.apply(&json!({"pack_id": "direct", "items": [item]}).to_string());
+    assert_eq!(r["committed"].as_array().unwrap().len(), 1, "{r}");
+}
+
+fn bind_rule(ws: &Ws, rule: &str, sym: &str) {
+    bind_new(ws, json!({"new": "ImplementsRule", "comp": "Rooms", "rule": rule, "sym": sym}));
+}
+
+fn bind_tag(ws: &Ws, tag: &str, sym: &str) {
+    bind_new(ws, json!({"new": "Implements", "comp": "Rooms", "tag": tag, "sym": sym}));
+}
+
+/// `(severity, at)` of every `ChallengeOpen`, plain or under `--gate`.
+fn open(ws: &Ws, gate: bool) -> Vec<(String, String)> {
+    let c = if gate { ws.check(&["--gate", "--base", ws.root.to_str().unwrap()]) } else { ws.check(&[]) };
+    c.of("ChallengeOpen").into_iter().map(|d| (d.0, d.1)).collect()
+}
+
+/// The catch is Info everywhere (plain, gate) and `brief` still lists it.
+fn assert_info_only(ws: &Ws) {
+    assert_info_only_with(ws, 0);
+}
+
+/// `gate_code` is the gate's exit code from every other finding; the catch itself never contributes.
+fn assert_info_only_with(ws: &Ws, gate_code: i32) {
+    let at = "src/rooms/impl.ts:";
+    for gate in [false, true] {
+        let o = open(ws, gate);
+        assert_eq!(o.len(), 1, "gate={gate}: {o:?}");
+        assert_eq!(o[0].0, "Info", "gate={gate}: {o:?}");
+        assert!(o[0].1.starts_with(at), "{o:?}");
+    }
+    let g = ws.check(&["--gate", "--base", ws.root.to_str().unwrap()]);
+    assert_eq!(g.code, gate_code, "an unbound catch never fails the gate: {:?}", g.all());
+    let (_, brief, _) = ws.run(&["brief", "--component", "Rooms"]);
+    assert!(brief.contains(&format!("OPEN {RISKY_ID}")), "{brief}");
+}
+
+fn assert_blocking(ws: &Ws) {
+    assert_eq!(open(ws, false).iter().map(|o| o.0.as_str()).collect::<Vec<_>>(), ["Info"], "surface-only without --gate");
+    let o = open(ws, true);
+    assert_eq!(o.len(), 1, "{o:?}");
+    assert_eq!(o[0].0, "Err", "{o:?}");
+    assert_eq!(ws.check(&["--gate", "--base", ws.root.to_str().unwrap()]).code, 1);
+}
+
+#[test]
+fn an_unbound_catch_is_info_in_check_gate_and_brief_and_the_gate_passes() {
+    assert_info_only(&with_catch("u6-unbound"));
+}
+
+#[test]
+fn a_catch_in_an_implements_rule_bound_symbol_blocks_under_gate() {
+    let ws = with_catch("u6-bound");
+    bind_rule(&ws, "r_rooms", "src/rooms/impl.ts::risky");
+    assert_blocking(&ws);
+}
+
+#[test]
+fn a_binding_to_an_unknown_rule_id_does_not_make_the_symbol_rule_bound() {
+    let ws = with_catch("u6-unknown-rule");
+    bind_rule(&ws, "r_does_not_exist", "src/rooms/impl.ts::risky");
+    // the dangling rule id is its own Err (`DanglingRef`); the catch stays Info
+    assert_eq!(ws.check(&[]).of("DanglingRef").len(), 1);
+    assert_info_only_with(&ws, 1);
+}
+
+#[test]
+fn a_rule_whose_row_is_stale_is_not_active() {
+    let ws = with_catch("u6-stale-rule");
+    bind_rule(&ws, "r_rooms", "src/rooms/impl.ts::risky");
+    ws.replace("app.sigil", "Rooms keeps one *rooms rule*.", "Rooms keeps one *rooms rule*, reworded.");
+    assert!(!ws.check(&[]).of("IrStale").is_empty());
+    assert_eq!(open(&ws, true).iter().map(|o| o.0.as_str()).collect::<Vec<_>>(), ["Info"], "a stale row feeds no active rule");
+}
+
+#[test]
+fn implements_of_a_tag_in_an_active_rule_facet_blocks_and_one_in_no_rule_facet_does_not() {
+    // `rooms rule` is defined by the facet whose row holds r_rooms
+    let ws = with_catch("u6-tag-in-rule");
+    bind_tag(&ws, "rooms rule", "src/rooms/impl.ts::risky");
+    assert_blocking(&ws);
+    // the transactional-entry Tag appears only in the interface facet, which holds no Rule
+    let ws = with_catch("u6-tag-not-in-rule");
+    bind_tag(&ws, TAG, "src/rooms/impl.ts::risky");
+    assert_info_only(&ws);
+}
+
+#[test]
+fn the_agent_written_rule_tag_has_no_effect() {
+    // golden Rule.tag is "x": the real Tag of the facet still blocks
+    let ws = with_catch("u6-ruletag-x");
+    assert!(ws.read(".sigil/ir/Rooms.jsonl").contains("\"tag\":\"x\""));
+    bind_tag(&ws, "rooms rule", "src/rooms/impl.ts::risky");
+    assert_blocking(&ws);
+    // pointing Rule.tag at the interface Tag does not make that Tag rule-bound
+    let ws = with_catch("u6-ruletag-points");
+    tamper(&ws, "Rooms", "r_rooms", &|v| v["facts"][0]["Rule"]["tag"] = json!(TAG));
+    bind_tag(&ws, TAG, "src/rooms/impl.ts::risky");
+    assert_info_only(&ws);
+}
+
+#[test]
+fn a_binding_through_an_export_alias_resolves_to_the_definition() {
+    // barrel re-export alias
+    let ws = with_catch("u6-alias-reexport");
+    ws.write("src/rooms/alias.ts", "export { risky as safeName } from \"./impl\";\n");
+    bind_rule(&ws, "r_rooms", "src/rooms/alias.ts::safeName");
+    assert_blocking(&ws);
+    // local `export { inner as outer }`
+    let ws = base("u6-alias-local");
+    ws.write(
+        "src/rooms/impl.ts",
+        &format!("{IMPL}function helper() {{}}\nfunction inner() {{\n  try {{ helper(); }} catch (e) {{ }}\n}}\nexport {{ inner as outer }};\n"),
+    );
+    bind_rule(&ws, "r_rooms", "src/rooms/impl.ts::outer");
+    let o = open(&ws, true);
+    assert_eq!((o.len(), o[0].0.as_str()), (1, "Err"), "{o:?}");
+}
+
+#[test]
+fn a_module_level_catch_is_never_rule_bound() {
+    let ws = base("u6-module");
+    ws.write("src/rooms/top.ts", "function helper() {}\ntry { helper(); } catch (e) { }\nexport function other() { return 1; }\n");
+    bind_rule(&ws, "r_rooms", "src/rooms/top.ts::other");
+    // an adversarial hand-written binding to the pseudo-symbol must not bind it either
+    let p = ".sigil/bindings/Rooms.jsonl";
+    ws.write(p, &(ws.read(p) + "{\"kind\":\"ImplementsRule\",\"comp\":\"Rooms\",\"rule\":\"r_rooms\",\"sym\":\"src/rooms/top.ts::<module>\",\"h\":\"\"}\n"));
+    for gate in [false, true] {
+        let o = open(&ws, gate);
+        assert_eq!(o.len(), 1, "{o:?}");
+        assert_eq!(o[0].0, "Info", "gate={gate}: a `<module>` catch is never rule-bound: {o:?}");
+    }
+}
+
+#[test]
+fn report_challenges_are_the_one_list_brief_and_answer_read() {
+    let ws = with_catch("u6-report");
+    bind_rule(&ws, "r_rooms", "src/rooms/impl.ts::risky");
+    let w = sigil::kernel::World::load(&ws.root).unwrap();
+    let rep = sigil::kernel::check(&w, &sigil::kernel::Opts::default());
+    assert_eq!(rep.challenges.len(), 1);
+    let c = &rep.challenges[0];
+    assert_eq!((c.id.as_str(), c.comp.as_str(), c.blocking), (RISKY_ID, "Rooms", true));
+    assert_eq!((c.file.as_deref(), c.line), (Some("src/rooms/impl.ts"), 5));
+    assert!(c.idents.contains("helper"), "{:?}", c.idents);
+    // `record_answer` resolves the id through the same producer and stores the producer's code_fp
+    let text = "risky swallows the helper failure on purpose because the caller retries it";
+    let (a, st) = sigil::brief::record_answer(&ws.root, "Rooms", RISKY_ID, "DEFENDED", text, sigil::brief::Origin::Tty("alice".into())).unwrap();
+    assert_eq!((a.code_fp.as_str(), st), (c.code_fp.as_str(), false));
+    assert_eq!(open(&ws, true).len(), 0, "a real answer clears the blocking seed");
+    // a catch outside the producer's list is unknown
+    let e =
+        sigil::brief::record_answer(&ws.root, "Rooms", "seed:catch-swallow:src/rooms/impl.ts::nope", "DEFENDED", text, sigil::brief::Origin::Tty("a".into()));
+    assert!(e.unwrap_err().contains("unknown challenge"));
+}

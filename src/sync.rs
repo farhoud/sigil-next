@@ -1,6 +1,6 @@
 //! Single-shot `sigil sync`: deterministic pre-compile + AST-identical rename auto-heal (0 LLM calls),
 //! a `<4K`-token HandleMap pack, and a per-item atomic, TOCTOU-checked apply.
-use crate::kernel::{anchor_fp, World};
+use crate::kernel::{anchor_fp, resolve_symbol, World};
 use crate::store::{self, read_jsonl, write_jsonl, Binding, Fact, IrRow, Store};
 use crate::{est_tokens, sha_hex};
 use serde_json::{json, Value};
@@ -34,18 +34,8 @@ fn toks(s: &str) -> BTreeSet<String> {
     out
 }
 
-/// Resolve `file::name` to `(def name, norm_ast_hash)`, following re-exports (`export { a } from`).
-fn sym_def(w: &World, sym: &str) -> Option<(String, String)> {
-    fn go(w: &World, f: &str, n: &str, depth: usize) -> Option<(String, String)> {
-        let ff = w.code.get(f)?;
-        if let Some((_, orig, spec)) = ff.reexports.iter().find(|r| r.0 == n) {
-            return if depth < 8 { go(w, &crate::ts::resolve(f, spec, &w.code)?, orig, depth + 1) } else { None };
-        }
-        let local = ff.exports.iter().find(|e| e.0 == n).map(|e| e.1.as_str()).unwrap_or(n);
-        ff.defs.iter().find(|d| d.name == local).map(|d| (d.name.clone(), d.h.clone()))
-    }
-    let (f, n) = sym.split_once("::")?;
-    go(w, f, n, 0)
+fn sym_hash(w: &World, sym: &str) -> Option<String> {
+    resolve_symbol(w, sym).map(|d| d.h)
 }
 
 /// Auto-heal: a binding whose symbol vanished is re-pointed to the unique unbound symbol of the same
@@ -70,7 +60,7 @@ pub fn heal(root: &Path, w: &World) -> usize {
                 Binding::Implements { sym, h, .. } | Binding::ImplementsRule { sym, h, .. } => (sym, h),
                 _ => continue,
             };
-            if h.is_empty() || sym_def(w, sym).is_some() {
+            if h.is_empty() || resolve_symbol(w, sym).is_some() {
                 continue;
             }
             let cands: Vec<String> = w
@@ -134,7 +124,7 @@ pub fn pack(root: &Path, only: Option<&str>) -> Result<Pack, String> {
         let Some(comp) = w.design.comp(c) else { continue };
         let iface: BTreeSet<String> = comp.facets.iter().filter(|f| f.contract == "interface").flat_map(|f| f.tags()).collect();
         for tag in iface {
-            let bound = w.bindings.iter().any(|b| matches!(b, Binding::Implements { comp, tag: t, .. } if comp == c && *t == tag && sym_def(&w, match b { Binding::Implements { sym, .. } => sym, _ => "" }).is_some()));
+            let bound = w.bindings.iter().any(|b| matches!(b, Binding::Implements { comp, tag: t, .. } if comp == c && *t == tag && resolve_symbol(&w, match b { Binding::Implements { sym, .. } => sym, _ => "" }).is_some()));
             let cands = cand_syms(&w, c, &tag);
             if bound || cands.is_empty() {
                 continue;
@@ -216,14 +206,14 @@ pub fn apply(root: &Path, input: &str) -> Result<Applied, String> {
                         if !w.design.comp(&comp).map(|c| c.tags.contains(&tag)).unwrap_or(false) {
                             return Err(format!("{comp} owns no Tag `{tag}`"));
                         }
-                        let hh = sym_def(&w, &sym).ok_or("symbol not found")?.1;
+                        let hh = sym_hash(&w, &sym).ok_or("symbol not found")?;
                         Binding::Implements { comp: comp.clone(), tag, sym, h: hh }
                     }
                     "Probe" => Binding::Probe { comp: comp.clone(), rule: s("rule")?, glob: s("glob")?, pattern: s("pattern")?, expect: s("expect")? },
                     "TestedBy" => Binding::TestedBy { comp: comp.clone(), rule: s("rule")?, test: s("test")? },
                     "ImplementsRule" => {
                         let sym = s("sym")?;
-                        let hh = sym_def(&w, &sym).ok_or("symbol not found")?.1;
+                        let hh = sym_hash(&w, &sym).ok_or("symbol not found")?;
                         Binding::ImplementsRule { comp: comp.clone(), rule: s("rule")?, sym, h: hh }
                     }
                     k => return Err(format!("unsupported new binding kind {k}")),
@@ -263,7 +253,7 @@ pub fn apply(root: &Path, input: &str) -> Result<Applied, String> {
                         return Err("symbol is not among the pack's candidates".into());
                     }
                     let tag = snap["tag"].as_str().unwrap_or("").to_string();
-                    let hh = sym_def(&w, &sym).ok_or("symbol vanished")?.1;
+                    let hh = sym_hash(&w, &sym).ok_or("symbol vanished")?;
                     let b = Binding::Implements { comp: comp.clone(), tag: tag.clone(), sym, h: hh };
                     upsert(&st.path("bindings", &comp), b, |r| matches!(r, Binding::Implements { tag: t, .. } if *t == tag), |_| true)?;
                     Ok(Some(()))
