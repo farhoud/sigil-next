@@ -1,13 +1,12 @@
 //! Inline content of one prose paragraph: CommonMark-subset links and images,
 //! `*Tag*` definitions, and the regions left eligible for bare references.
 //! Ported from the TypeScript inline reader it replaced.
-use super::{
-    data::html_entities::HTML_ENTITIES,
-    diagnostics::{Location, diagnostic},
-    parse::{Span, line_index_at},
-    text::SourceText,
-};
-use crate::types::Diagnostic;
+//!
+//! Modified for Sigil v2: `scan_inline_content` hands each link-split region to
+//! `v2::definitions` (paragraph-level definition scan); `valid_tag_name` runs on
+//! the normalized name, and `InlineTagDefinition.name` is that normalized name.
+use super::{data::html_entities::HTML_ENTITIES, parse::Span, text::SourceText};
+use crate::{types::Diagnostic, v2::definitions};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InlineLink {
@@ -22,6 +21,7 @@ pub struct InlineLink {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InlineTagDefinition {
+    /// Whitespace-normalized; `name_range` slices the raw source.
     pub name: String,
     pub range: Span,
     pub name_range: Span,
@@ -32,7 +32,8 @@ pub struct InlineTagDefinition {
 pub struct InlineContent {
     pub links: Vec<InlineLink>,
     pub definitions: Vec<InlineTagDefinition>,
-    /// Original physical prose regions eligible for later bare-reference scanning.
+    /// Paragraph regions (between links and definitions, line endings included)
+    /// eligible for later bare-reference scanning.
     pub eligible: Vec<Span>,
     pub diagnostics: Vec<Diagnostic>,
 }
@@ -372,114 +373,34 @@ pub fn scan_links(source: &SourceText, range: Span) -> Vec<InlineLink> {
 }
 
 /// Scan one maximal prose paragraph. Block boundaries are supplied by the parser.
+///
+/// Complete links split the paragraph into regions; each region goes to
+/// `v2::definitions`, which finds the definitions and the eligible gaps.
 pub fn scan_inline_content(file_path: &str, source: &SourceText, range: Span) -> InlineContent {
     let links = scan_links(source, range);
     let text = source.text.as_str();
-    let mut definitions = Vec::new();
-    let mut diagnostics = Vec::new();
-    let mut eligible = Vec::new();
-    let outer = |c: Option<char>| c.is_none_or(|c| c == ',' || c == '.' || is_source_whitespace(c));
-    let first_line = line_index_at(source, range.start).unwrap_or(0);
-    let last_line = line_index_at(source, range.end).map_or(source.lines.len(), |i| i + 1);
-    let lines = if first_line < last_line {
-        &source.lines[first_line..last_line.min(source.lines.len())]
-    } else {
-        &source.lines[0..0]
+    let content_end = text[range.start..range.end]
+        .trim_end_matches(['\r', '\n'])
+        .len()
+        + range.start;
+    let mut content = InlineContent::default();
+    let mut cursor = range.start;
+    let mut scan = |region: Span| {
+        if region.start < region.end {
+            let found = definitions::scan_region(file_path, source, region);
+            content.definitions.extend(found.definitions);
+            content.diagnostics.extend(found.diagnostics);
+            content.eligible.extend(found.eligible);
+        }
     };
-    for line in lines {
-        if line.content_end <= range.start || line.start >= range.end {
+    for link in &links {
+        if link.range.start < cursor {
             continue;
         }
-        let mut chunks = vec![Span::new(
-            line.start.max(range.start),
-            line.content_end.min(range.end),
-        )];
-        for link in &links {
-            chunks = chunks
-                .into_iter()
-                .flat_map(|chunk| {
-                    if link.range.end <= chunk.start || link.range.start >= chunk.end {
-                        return vec![chunk];
-                    }
-                    let mut out = Vec::new();
-                    if link.range.start > chunk.start {
-                        out.push(Span::new(chunk.start, link.range.start));
-                    }
-                    if link.range.end < chunk.end {
-                        out.push(Span::new(link.range.end, chunk.end));
-                    }
-                    out
-                })
-                .collect();
-        }
-        for chunk in chunks {
-            let (start, end) = (chunk.start, chunk.end);
-            let mut unprotected = start;
-            let mut at = start;
-            while at < end {
-                if text.as_bytes()[at] != b'*' {
-                    at += 1;
-                    continue;
-                }
-                let before = if at == line.start {
-                    None
-                } else {
-                    text[..at].chars().next_back()
-                };
-                let first = text[at + 1..].chars().next();
-                if !outer(before) || first.is_none_or(is_source_whitespace) {
-                    at += 1;
-                    continue;
-                }
-                let close = text[at + 1..].find('*').map(|i| at + 1 + i);
-                let Some(close) = close.filter(|c| *c < end) else {
-                    diagnostics.push(diagnostic(
-                        "SIGIL_INCOMPLETE_TAG",
-                        "Inline Tag has no closing asterisk on this eligible physical region.",
-                        Location::at(file_path, Some(Span::new(at, chunk.end).range())),
-                    ));
-                    break;
-                };
-                let after = if close + 1 == line.content_end {
-                    None
-                } else {
-                    text[close + 1..].chars().next()
-                };
-                let before_close = text[..close].chars().next_back();
-                if before_close.is_some_and(is_source_whitespace) || !outer(after) {
-                    at += 1;
-                    continue;
-                }
-                let name = &text[at + 1..close];
-                let candidate = InlineTagDefinition {
-                    name: name.to_owned(),
-                    range: Span::new(at, close + 1),
-                    name_range: Span::new(at + 1, close),
-                    valid: valid_tag_name(name),
-                };
-                if !candidate.valid {
-                    diagnostics.push(diagnostic(
-                        "SIGIL_INVALID_TAG_NAME",
-                        "Tag name contains forbidden content.",
-                        Location::at(file_path, Some(candidate.name_range.range())),
-                    ));
-                }
-                if unprotected < at {
-                    eligible.push(Span::new(unprotected, candidate.range.start));
-                }
-                unprotected = close + 1;
-                definitions.push(candidate);
-                at = close + 1;
-            }
-            if unprotected < end {
-                eligible.push(Span::new(unprotected, chunk.end));
-            }
-        }
+        scan(Span::new(cursor, link.range.start));
+        cursor = link.range.end;
     }
-    InlineContent {
-        links,
-        definitions,
-        eligible,
-        diagnostics,
-    }
+    scan(Span::new(cursor, content_end.max(cursor)));
+    content.links = links;
+    content
 }

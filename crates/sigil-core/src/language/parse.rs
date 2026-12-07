@@ -74,6 +74,8 @@ pub struct Facet {
     pub payload: Option<Payload>,
     pub definitions: Vec<InlineTagDefinition>,
     pub links: Vec<InlineLink>,
+    /// Paragraph regions between links and definitions; they may span line
+    /// endings and indentation, and never include payload lines.
     pub eligible: Vec<Span>,
     pub valid: bool,
     pub complete: bool,
