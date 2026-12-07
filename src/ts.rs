@@ -22,6 +22,17 @@ pub struct Imp {
     pub star: bool,
 }
 
+/// A declared test, language-neutral: `title_path` is the enclosing suites' titles then the test's own title.
+/// A `TestedBy` id is `file::<title_path joined by the language's joiner>` (TypeScript: `" > "`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TestDecl {
+    pub title_path: Vec<String>,
+    pub line: usize,
+}
+
+/// Joiner of a TypeScript test id's title path.
+pub const TITLE_JOINER: &str = " > ";
+
 #[derive(Clone, Debug, Default)]
 pub struct FileFacts {
     pub path: String,
@@ -35,7 +46,16 @@ pub struct FileFacts {
     pub star_from: Vec<String>,
     /// `(line, enclosing def or "<module>")` of every swallowed/non-rethrowing catch.
     pub catches: Vec<(usize, String)>,
+    /// Declared tests (`describe`/`it`/`test`/`suite` and their `.only`/`.skip`/`.todo` forms) in source order.
+    pub tests: Vec<TestDecl>,
     pub hash: String,
+}
+
+impl FileFacts {
+    /// Exact match of a full title path (already joined by [`TITLE_JOINER`]) against the indexed tests.
+    pub fn has_test(&self, joined: &str) -> bool {
+        self.tests.iter().any(|t| t.title_path.join(TITLE_JOINER) == joined)
+    }
 }
 
 fn text<'a>(n: Node, src: &'a str) -> &'a str {
@@ -121,6 +141,108 @@ fn type_kw(n: Node) -> bool {
     let mut c = n.walk();
     let r = n.children(&mut c).any(|k| k.kind() == "type");
     r
+}
+
+/// The title of a plain string literal or a template literal without substitutions.
+fn literal_title(n: Node, src: &str) -> Option<String> {
+    match n.kind() {
+        "string" | "template_string" => {
+            let mut out = String::new();
+            let mut c = n.walk();
+            for ch in n.children(&mut c) {
+                match ch.kind() {
+                    "string_fragment" => out.push_str(text(ch, src)),
+                    "escape_sequence" => out.push_str(&unescape(text(ch, src))),
+                    "template_substitution" => return None,
+                    _ => {}
+                }
+            }
+            Some(out)
+        }
+        _ => None,
+    }
+}
+
+fn unescape(s: &str) -> String {
+    match s {
+        "\\n" => "\n".into(),
+        "\\t" => "\t".into(),
+        _ => s.strip_prefix('\\').filter(|r| r.chars().count() == 1).unwrap_or(s).to_string(),
+    }
+}
+
+#[derive(PartialEq)]
+enum Callee {
+    Suite,
+    Test,
+    /// `describe.each(..)(..)` and friends: titles are generated, so nothing underneath has a knowable path.
+    Each,
+    Other,
+}
+
+fn callee_kind(f: Node, src: &str) -> Callee {
+    let class = |name: &str| match name {
+        "describe" | "suite" => Callee::Suite,
+        "it" | "test" => Callee::Test,
+        _ => Callee::Other,
+    };
+    match f.kind() {
+        "identifier" => class(text(f, src)),
+        "member_expression" => {
+            let (Some(o), Some(p)) = (f.child_by_field_name("object"), f.child_by_field_name("property")) else { return Callee::Other };
+            if o.kind() != "identifier" {
+                return Callee::Other;
+            }
+            match text(p, src) {
+                "only" | "skip" | "todo" => class(text(o, src)),
+                _ => Callee::Other,
+            }
+        }
+        // `it.each([..])("title")`: the callee is itself a call whose callee is `<suite|test>.each`
+        "call_expression" => match f.child_by_field_name("function") {
+            Some(g) if g.kind() == "member_expression" => {
+                let base = g.child_by_field_name("object").filter(|o| o.kind() == "identifier").map(|o| class(text(o, src)));
+                let each = g.child_by_field_name("property").map(|p| text(p, src) == "each").unwrap_or(false);
+                if each && matches!(base, Some(Callee::Suite | Callee::Test)) {
+                    Callee::Each
+                } else {
+                    Callee::Other
+                }
+            }
+            _ => Callee::Other,
+        },
+        _ => Callee::Other,
+    }
+}
+
+/// Collect test declarations. `path` is the enclosing `describe` titles, or `None` once a non-literal or generated
+/// title makes the path unknowable (nothing underneath is indexed).
+fn collect_tests(n: Node, src: &str, path: Option<&[String]>, out: &mut Vec<TestDecl>) {
+    let own: Option<Vec<String>>;
+    let mut descend = path;
+    if n.kind() == "call_expression" {
+        if let Some(f) = n.child_by_field_name("function") {
+            match callee_kind(f, src) {
+                Callee::Each => descend = None,
+                Callee::Other => {}
+                kind => {
+                    let title = n.child_by_field_name("arguments").and_then(|a| a.named_child(0)).and_then(|t| literal_title(t, src));
+                    own = match (path, title) {
+                        (Some(p), Some(t)) => Some([p, &[t]].concat()),
+                        _ => None,
+                    };
+                    if let (Callee::Test, Some(tp)) = (kind, &own) {
+                        out.push(TestDecl { title_path: tp.clone(), line: n.start_position().row + 1 });
+                    }
+                    descend = own.as_deref();
+                }
+            }
+        }
+    }
+    let mut c = n.walk();
+    for ch in n.children(&mut c) {
+        collect_tests(ch, src, descend, out);
+    }
 }
 
 pub fn extract(path: &str, src: &str) -> FileFacts {
@@ -235,6 +357,7 @@ pub fn extract(path: &str, src: &str) -> FileFacts {
         stack.extend(n.children(&mut c));
     }
     ff.catches.sort();
+    collect_tests(root, src, Some(&[]), &mut ff.tests);
     ff
 }
 
@@ -283,4 +406,59 @@ pub fn pkg_name(spec: &str) -> Option<String> {
     let mut p = spec.split('/');
     let a = p.next()?;
     Some(if a.starts_with('@') { format!("{a}/{}", p.next().unwrap_or("")) } else { a.to_string() })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn titles(path: &str, src: &str) -> Vec<String> {
+        extract(path, src).tests.iter().map(|t| t.title_path.join(TITLE_JOINER)).collect()
+    }
+
+    #[test]
+    fn nested_describe_path_is_joined_and_lines_are_recorded() {
+        let src = "describe(\"A\", () => {\n  describe(\"B\", () => {\n    it(\"c\", () => {});\n  });\n  test(\"d\", () => {});\n});\nsuite(\"S\", () => { it(\"e\", () => {}); });\nit(\"top\", () => {});\n";
+        let ff = extract("a.test.ts", src);
+        assert_eq!(titles("a.test.ts", src), ["A > B > c", "A > d", "S > e", "top"]);
+        assert_eq!(ff.tests.iter().map(|t| t.line).collect::<Vec<_>>(), [3, 5, 7, 8]);
+        assert_eq!(ff.tests[0].title_path, ["A", "B", "c"]);
+        assert!(ff.has_test("A > B > c") && !ff.has_test("c") && !ff.has_test("B > c") && !ff.has_test("A > B"));
+    }
+
+    #[test]
+    fn only_skip_todo_variants_index() {
+        let src = "describe.only(\"D\", () => {\n  it.only(\"a\", () => {});\n  it.skip(\"b\", () => {});\n  test.todo(\"c\");\n  test.skip(\"d\", () => {});\n});\nsuite.skip(\"S\", () => { it(\"x\", () => {}); });\n";
+        assert_eq!(titles("a.test.ts", src), ["D > a", "D > b", "D > c", "D > d", "S > x"]);
+    }
+
+    #[test]
+    fn tsx_and_jsx_files_index() {
+        let src = "describe(\"View\", () => {\n  it(\"renders\", () => { const x = <div>hi</div>; expect(x).toBeTruthy(); });\n});\n";
+        assert_eq!(titles("v.test.tsx", src), ["View > renders"]);
+    }
+
+    #[test]
+    fn template_literals_index_only_without_substitution() {
+        let src = "const n = 1;\ntest(`plain`, () => {});\ntest(`with ${n}`, () => {});\ndescribe(`dyn ${n}`, () => { it(\"inner\", () => {}); });\ndescribe(`stat`, () => { it(`inner`, () => {}); });\n";
+        assert_eq!(titles("a.test.ts", src), ["plain", "stat > inner"]);
+    }
+
+    #[test]
+    fn each_and_non_literal_titles_do_not_index() {
+        let src = "const t = \"x\";\nit.each([1, 2])(\"case %i\", () => {});\ndescribe.each([1])(\"suite %i\", () => { it(\"inside\", () => {}); });\ntest.each`a|b`(\"tagged\", () => {});\nit(t, () => {});\nit(\"a\" + \"b\", () => {});\nit(() => {});\nit();\ntest(\"ok\", () => {});\n";
+        assert_eq!(titles("a.test.ts", src), ["ok"]);
+    }
+
+    #[test]
+    fn titles_in_comments_and_other_strings_never_index() {
+        let src = "// it(\"in line comment\", () => {});\n/* test(\"in block comment\", () => {}); */\nconsole.log(\"in log\");\nconst s = \"test('in string', () => {})\";\nconst u = `it(\"in template\")`;\nfoo(\"in other call\");\nobj.it(\"member of other object\", () => {});\nit.each2(\"not each\", () => {});\nit(\"real\", () => {});\n";
+        assert_eq!(titles("a.test.ts", src), ["real"]);
+    }
+
+    #[test]
+    fn escapes_in_titles_are_resolved() {
+        let src = "it(\"it\\'s\", () => {});\nit('say \"hi\"', () => {});\n";
+        assert_eq!(titles("a.test.ts", src), ["it's", "say \"hi\""]);
+    }
 }

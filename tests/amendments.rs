@@ -319,3 +319,74 @@ fn observed_only_importer_is_skipped_by_design_only() {
     assert!(ws.check(&["--design-only"]).of("VisibilityBreach").is_empty());
     assert_eq!(ws.check(&[]).of("VisibilityBreach").len(), 1);
 }
+
+// ---- U5: test-title index (KTD8) ----
+
+const BOOKING_TEST: &str = "tests/booking.test.ts";
+
+fn bind_test(ws: &Ws, test: &str) {
+    ws.write(".sigil/bindings/Booking.jsonl", "");
+    let r = ws.apply(&json!({"pack_id": "direct", "items": [{"new": "TestedBy", "comp": "Booking", "rule": "r_booking", "test": test}]}).to_string());
+    assert_eq!(r["committed"].as_array().unwrap().len(), 1, "{r}");
+}
+
+fn broken_tests(ws: &Ws) -> Vec<String> {
+    let c = ws.check(&[]);
+    c.of("BrokenBinding").into_iter().filter(|d| d.2.contains("test ")).map(|d| d.2).collect()
+}
+
+#[test]
+fn tested_by_resolves_an_exact_nested_path_and_a_top_level_title() {
+    for (n, t) in ["Booking > rejects overlapping confirmed bookings", "smoke"].into_iter().enumerate() {
+        let ws = base(&format!("tb-happy-{n}"));
+        ws.write(BOOKING_TEST, "describe(\"Booking\", () => {\n  it(\"rejects overlapping confirmed bookings\", () => {});\n});\ntest(\"smoke\", () => {});\n");
+        bind_test(&ws, &format!("{BOOKING_TEST}::{t}"));
+        let c = ws.check(&[]);
+        assert!(c.of("BrokenBinding").is_empty(), "{t}: {:?}", c.all());
+    }
+}
+
+#[test]
+fn tested_by_bare_leaf_of_a_nested_test_is_broken() {
+    let ws = base("tb-leaf");
+    ws.write(BOOKING_TEST, "describe(\"Booking\", () => {\n  it(\"rejects overlapping confirmed bookings\", () => {});\n});\n");
+    bind_test(&ws, &format!("{BOOKING_TEST}::rejects overlapping confirmed bookings"));
+    assert_eq!(broken_tests(&ws).len(), 1, "{:?}", ws.check(&[]).all());
+    // a partial path is not the full path either
+    let ws = base("tb-partial");
+    ws.write(BOOKING_TEST, "describe(\"A\", () => { describe(\"B\", () => { it(\"c\", () => {}); }); });\n");
+    bind_test(&ws, &format!("{BOOKING_TEST}::B > c"));
+    assert_eq!(broken_tests(&ws).len(), 1);
+}
+
+#[test]
+fn tested_by_title_only_in_a_comment_or_other_string_is_broken() {
+    let ws = base("tb-comment");
+    ws.write(
+        BOOKING_TEST,
+        "// it(\"rejects overlapping\", () => {})\n/* test(\"rejects overlapping\") */\nconsole.log(\"rejects overlapping\");\nconst s = \"test('rejects overlapping', () => {})\";\ntest(\"other\", () => {});\n",
+    );
+    bind_test(&ws, &format!("{BOOKING_TEST}::rejects overlapping"));
+    let b = broken_tests(&ws);
+    assert_eq!(b.len(), 1, "{:?}", ws.check(&[]).all());
+    assert!(b[0].contains("rejects overlapping"), "{b:?}");
+}
+
+#[test]
+fn tested_by_missing_file_is_broken() {
+    let ws = base("tb-missing");
+    bind_test(&ws, "tests/nope.test.ts::smoke");
+    assert_eq!(broken_tests(&ws).len(), 1, "{:?}", ws.check(&[]).all());
+}
+
+#[test]
+fn tested_by_each_and_substitution_titles_are_not_indexed() {
+    let ws = base("tb-dynamic");
+    ws.write(BOOKING_TEST, "const n = 1;\nit.each([1, 2])(\"case %i\", () => {});\ntest(`with ${n}`, () => {});\ntest(`plain`, () => {});\n");
+    bind_test(&ws, &format!("{BOOKING_TEST}::case %i"));
+    assert_eq!(broken_tests(&ws).len(), 1);
+    let ws = base("tb-tpl-ok");
+    ws.write(BOOKING_TEST, "test(`plain`, () => {});\n");
+    bind_test(&ws, &format!("{BOOKING_TEST}::plain"));
+    assert!(broken_tests(&ws).is_empty());
+}

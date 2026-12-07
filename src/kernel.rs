@@ -96,9 +96,10 @@ impl World {
         parts.sort();
         sha_hex(&[&parts.join("|")])[..16].to_string()
     }
+    /// `file::<title path>`: exact match against the file's parsed test declarations (KTD8).
     pub fn test_exists(&self, id: &str) -> bool {
         let Some((f, title)) = id.split_once("::") else { return false };
-        std::fs::read_to_string(self.root.join(f)).map(|t| t.contains(title.rsplit(" > ").next().unwrap_or(title))).unwrap_or(false)
+        self.code.get(f).is_some_and(|ff| ff.has_test(title))
     }
 }
 
