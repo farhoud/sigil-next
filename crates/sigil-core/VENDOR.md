@@ -22,7 +22,17 @@ This crate is upstream Sigil's `packages/core`, vendored for Sigil v2.
 
 ## Seams (S1 to S5)
 
-(filled in as the v2 units land, U9)
+Each seam is a thin call into `src/v2/`. The upstream bodies they replaced are deleted, not kept as dead code. Modified upstream files carry a "modified for Sigil v2" header.
+
+| Seam | Upstream site | v2 target |
+|---|---|---|
+| S1 | `language/inline.rs` `scan_inline_content` (physical-line chunk loop removed) | `v2/definitions` |
+| S2 | `language/tags.rs` `match_tag_references` (now a thin wrapper) | `v2/matcher` |
+| S3 | `language/resolve.rs` tag-identity sites, import selection folding, component-name guard input | `v2/identity` |
+| S4 | `language/format.rs` `wrap_line` / `Choice` replaced; `meaning_signature` adjusted | `v2/reflow` |
+| S5 | `language/width.rs` `prose_width_diagnostics` | `v2/atoms` |
+
+Also touched: `language/parse.rs` (doc comment on `Facet.eligible` only) and `lib.rs` (`pub mod v2;`). `resolve.rs` gained `ResolvedWorkspace::provider_tag_name`, and `AccessibleTag.name` / `ResolvedReference.name` now carry the display name of the tag a reference resolves to (an import's accessible name used to be the selection spelling).
 
 ## Divergences
 
@@ -34,7 +44,16 @@ One entry per edited vendored assertion or behavior change. Each edit carries a 
 - `tests/format.rs` `an_unformattable_multiword_reference_suppresses_the_width_repair`: the `format_document` assertion `formatted_source.is_none()` becomes `formatted_source == Some(source)` (unchanged). Upgrade: **lone-unit width exemption** (R14, KTD8). With no width error left, the lone overlong reference is a valid layout and formats unchanged instead of being refused.
 - `src/language/format.rs` (seam S4): per-line `wrap_line`/`Choice` replaced by per-facet `v2::reflow::reflow_facet`; `meaning_signature` compares definition `raw` whitespace-normalized and collapses prose on all source whitespace; the accepted output is formatted once more and must equal itself (idempotence check). Upgrade: **canonical paragraph reflow** (R12, R13, KTD9).
 
-(remaining entries filled in by U9)
+### Behavior divergences by upgrade
+
+These are the behavior changes against upstream 0.9.0, one entry per cause. Tests that changed because of them are listed above.
+
+- **Multi-line tags** (R6, S1/S2): definitions and bare references may span line breaks within one paragraph; internal whitespace is normalized to single spaces in the canonical identity. Upstream matched per physical line and raised `SIGIL_INCOMPLETE_TAG` for `*multi\nline*`.
+- **Final-token inflection** (R7, S2): the final token of a tag also matches plural and possessive forms (`+s`, `+es`, `ies`, `'s`, `’s`, `s'`, `s’`), never for final tokens of one or two characters. Upstream required exact spelling and matched only the stem of `renter's`.
+- **Case-insensitive matching** (R8, S2/S3): bare references and import selections match case-insensitively except ALL-CAPS single-word acronyms; two definitions differing only by case are `SIGIL_DUPLICATE_TAG_DEFINITION`. Component names stay case-sensitive.
+- **Widened definition delimiters** (R9, S1): `(*room*)`, `*room*:`, `*renter*'s`, `*booking*s` define tags; `/` and `*` outside the asterisks do not. A file valid under 0.9 can gain collision errors (for example `(*room*)` against an imported `room`).
+- **Component-name guard** (R10, S2/S3): a single-token match that depends on case-folding or inflection is suppressed when its token exact-case equals any declared component name in the workspace.
+- **`fmt` width rule** (R14, S4/S5): a lone overlong unit sits on its own line and raises neither `SIGIL_LINE_TOO_LONG` nor `SIGIL_UNFORMATTABLE_LINE`, in `check` as well as `fmt`; `fmt` reflows whole paragraphs canonically (R12, R13) instead of re-breaking physical lines.
 
 ## Baseline capture procedure
 
