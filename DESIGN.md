@@ -15,7 +15,7 @@ AI coding agents generate hundreds of lines of working code in seconds, but huma
 Empirical validation against the real 7-file `slotted` design showed that ~9% of compiled facets formalize into machine-checkable relational architecture facts (`Forbids`, `Allows`, `OnlyImporter`, `Acyclic`, `Exposes`), while the remaining ~91% (`logic`, `cases`, `state`) represent domain behavior verified through executable tests and human review. Sigil v2 is therefore an **architecture, test-linkage, and human-ownership verification engine** — *not* a formal prover of arbitrary English prose:
 
 1. **Day-1 Brownfield Comprehension (`sigil map` + `sigil ratchet`):** Delivers immediate architectural X-Ray (inputs, outputs, dependency SCCs, fan-in/out) and a one-way coupling/export ratchet in seconds with **zero `.sigil` files and zero LLM calls**.
-2. **Human → Machine (Greenfield Blueprint):** Humans write readable domain intent, constraints, cases, and rationale in Sigil `.sigil` files (100% Sigil 0.9.0 backward-compatible) — even **before any code exists** — and verify architectural boundaries deterministically.
+2. **Human → Machine (Greenfield Blueprint):** Humans write readable domain intent, constraints, cases, and rationale in Sigil `.sigil` files (Sigil 0.9.0 grammar with v2 tag-resolution and formatting semantics) — even **before any code exists** — and verify architectural boundaries deterministically.
 3. **Machine → Human (Explanation & Human Ownership):** When an agent writes or edits code, a single-shot `sigil sync` updates compiled intent/bindings, executable tests prove linked rules (`sigil test --`), and a **Risk-First `sigil brief`** surfaces spec erosion, blast radius, tag-linked `decisions`, and **≤3 human-answered Ownership Challenges**.
 
 ### Hard Architectural Laws
@@ -35,7 +35,7 @@ Empirical validation against the real 7-file `slotted` design showed that ~9% of
 
 ```mermaid
 flowchart LR
-    S[".sigil<br/>(Sigil 0.9.0 Superset · crates/sigil-core + sigil fmt)"] -->|sigil sync<br/>(Auto-Heal + Single-Shot <4K-tok Delta)| IR[".sigil/ir/*.jsonl<br/>(Content-Addressed Design Facts)"]
+    S[".sigil<br/>(Sigil 0.9.0 grammar + v2 tag semantics · crates/sigil-core + sigil fmt)"] -->|sigil sync<br/>(Auto-Heal + Single-Shot <4K-tok Delta)| IR[".sigil/ir/*.jsonl<br/>(Content-Addressed Design Facts)"]
     C["Source Code + Tests<br/>(Rust / TS / Python)"] -->|Tree-sitter AST| I["Observed Code Facts<br/>(exports, imports, anchors, tests)"]
     C -->|Zero-LLM Day 1| MAP["sigil map / sigil ratchet<br/>(X-Ray + One-Way Baseline)"]
     B[".sigil/bindings/*.jsonl<br/>(Implements, TestedBy, Anchors, Probes)"] --> K
@@ -67,7 +67,7 @@ Rather than maintaining a hand-rolled regex parser alongside upstream Sigil, `si
 ### `.sigil` Syntax (Sigil 0.9.0 Block Grammar)
 
 - **Imports:** `@path/to/file.sigil from ComponentName import { tag one, tag two }` (workspace-root resolved, file-scoped; unused selections are static errors; cycles are permitted unless an `Acyclic { over }` claim exists).
-- **Components:** `component Name { ... }` (case-sensitive uniqueness in `.sigil` per `sigil-reference.md`; if two component names collide case-insensitively on disk filenames, `sigil-core` disambiguates or warns on case-insensitive filesystems).
+- **Components:** `component Name { ... }` (case-sensitive uniqueness in `.sigil` per `sigil-reference.md`; the case-insensitive-filename safeguard for component names is deferred and belongs to the store, which first writes per-component files, not to the parser).
 - **Contracts:** Required non-empty `goal` and `interface`; optional `state`, `logic`, `constraints`, `cases`, `decisions` (ordered per `sigil-reference.md`, each at most once per component).
 - **Facets:** Blank-line-separated prose paragraphs with optional attached fenced payload (` ```[type] ... ``` `, 3+ backticks) and CommonMark `[label](dest)` inline links / `![alt](dest)` images (relative links resolve from the `.sigil` file's directory). Inline backticks in prose are ordinary text.
 - **Tags (`*tag name*`) & Concept Tag Grouping (`tag name { ... }`):** Non-Interface Tags need Interface evidence to be imported; grouping blocks valid in all 7 contracts. *(Sigil 0.9.0 still forbids defining a local Tag with the same canonical spelling as an imported Tag; design prose should name them distinctly or target `Comp`.)*
@@ -84,6 +84,9 @@ Upstream `sigil-core` scanned prose per physical line with literal substring mat
 | **4. Widened `*Tag*` definition delimiters & suffixes** | Outer delimiters allow prose punctuation `( ) [ ] : ; ! ? " ' , . — –` plus optional trailing `'s`/`s`/`es` after closing `*` (`(*room*)`, `*room*:`, `*renter*'s`, `*booking*s` → canonical names `room`, `renter`, `booking`). | Excludes `/` and `*` so path globs (`src/**/*.ts`) and math (`a*b*c`) stay immune. |
 
 - **Tag-Safe Paragraph Formatter (`sigil fmt [--check]`):** Reflows paragraphs over **atomic layout units** — each `*Tag*` definition, matched bare tag reference (including plurals/possessives), and `[label](dest)` inline link is an unbreakable unit with internal tag whitespace normalized to single spaces. It is structurally impossible for `sigil fmt` to split a tag across lines. If a single unbreakable unit plus indentation exceeds 79 chars, it sits on its own line rather than failing with `SIGIL_UNFORMATTABLE_LINE`.
+- **Width rule applies to `check` and `fmt`:** both exempt a lone overlong unit (a line whose only content is one definition, resolved reference or link, with its glued punctuation); an overlong line with other content keeps `SIGIL_LINE_TOO_LONG`, and an overlong plain word keeps `SIGIL_UNFORMATTABLE_LINE`. Width is measured in Unicode scalars after the indentation, link destinations excluded.
+- **Import selections fold case:** an imported tag selection resolves to the provider's tag case-insensitively (`import { Room }` and `import { room }` are the same tag and hash identically); the imported component name stays case-sensitive, and `*IT*` plus `*it*` in one component is a duplicate definition.
+- **Dialect, not superset:** the product is Sigil 0.9.0 grammar with v2 tag-resolution and formatting semantics, one always-on code path with no upstream-compatibility mode. A file valid under 0.9 can gain references (plural, possessive, case-folded, multi-line) or gain errors (duplicate-by-case, a widened `(*room*)` colliding with an imported `room`), and no banner announces it.
 - **Formatter-to-IR Invariance Law:** Because `canon_prose` and canonical tag/provider identities normalize whitespace before hashing, running `sigil fmt` (even when healing wrapped tags) **never** alters any facet `sha` or `key` and produces **0 `IrStale`**.
 
 ### Section Semantics
