@@ -170,24 +170,24 @@ pub fn run(root: &Path, cwd: &Path, paths: &[String], check: bool) -> Result<Rep
 
     // 2. Format every selected file.
     let prepared: Vec<_> = selected.iter().map(|p| (p, format_document_resolved(&workspace, &resolved, p))).collect();
-    let mut diagnostics = order_diagnostics(prepared.iter().flat_map(|(_, r)| r.diagnostics.iter().cloned()).collect());
     if prepared.iter().any(|(_, r)| r.formatted_source.is_none()) {
+        let diagnostics = order_diagnostics(prepared.iter().flat_map(|(_, r)| r.diagnostics.iter().cloned()).collect());
         return Ok(failed(selected, diagnostics, check));
     }
 
     // 3. Reload over an overlay of the new texts; any error refuses the batch.
     let changed: Vec<_> = prepared.iter().filter(|(_, r)| r.changed).filter_map(|(p, r)| r.formatted_source.as_ref().map(|s| (*p, s))).collect();
-    if !changed.is_empty() {
+    let mut diagnostics = if !changed.is_empty() {
         let disk = DiskFs::new(&root);
         let mut overlay = Overlay::new(&disk);
         for (p, s) in &changed {
             overlay.set(p, s.as_str());
         }
         let reloaded = Workspace::load_with(&overlay).map_err(|e| FmtError::Runtime(e.to_string()))?;
-        diagnostics = ResolvedWorkspace::from(&reloaded).diagnostics;
+        ResolvedWorkspace::from(&reloaded).diagnostics
     } else {
-        diagnostics = resolved.diagnostics.clone();
-    }
+        resolved.diagnostics.clone()
+    };
     if diagnostics.iter().any(|d| matches!(d.severity, Severity::Error) && !is_conventions_error(d)) {
         return Ok(failed(selected, diagnostics, check));
     }

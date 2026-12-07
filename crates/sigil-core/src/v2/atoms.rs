@@ -8,7 +8,7 @@
 //!
 //! The width rule (`language::width`) and the reflow share this one definition.
 use crate::language::{
-    inline::{InlineLink, InlineTagDefinition, is_source_whitespace},
+    inline::is_source_whitespace,
     parse::{Facet, Span},
 };
 
@@ -56,7 +56,7 @@ pub fn layout_atoms(
     let mut next_unit = 0;
     let mut at = paragraph.start;
     while at < paragraph.end {
-        let c = text[at..].chars().next().expect("range ends on a boundary");
+        let c = char_at(text, at);
         if is_source_whitespace(c) {
             at += c.len_utf8();
             continue;
@@ -88,7 +88,7 @@ pub fn layout_atoms(
                 plain_from = at;
                 continue;
             }
-            let c = text[at..].chars().next().expect("range ends on a boundary");
+            let c = char_at(text, at);
             if is_source_whitespace(c) {
                 break;
             }
@@ -101,17 +101,18 @@ pub fn layout_atoms(
     atoms
 }
 
+/// The scalar starting at byte `at`, which lies inside a paragraph and so on a boundary.
+fn char_at(text: &str, at: usize) -> char {
+    text[at..].chars().next().expect("range ends on a boundary")
+}
+
 /// The atoms of a facet's paragraph.
 ///
 /// `references` are the resolved bare-reference ranges of the facet's
 /// component; those outside the facet's `prose_range` are ignored.
 pub fn facet_atoms(text: &str, facet: &Facet, references: &[Span]) -> Vec<Atom> {
-    let definitions: Vec<Span> = facet
-        .definitions
-        .iter()
-        .map(|d: &InlineTagDefinition| d.range)
-        .collect();
-    let links: Vec<Span> = facet.links.iter().map(|l: &InlineLink| l.range).collect();
+    let definitions: Vec<Span> = facet.definitions.iter().map(|d| d.range).collect();
+    let links: Vec<Span> = facet.links.iter().map(|l| l.range).collect();
     layout_atoms(text, facet.prose_range, &definitions, &links, references)
 }
 

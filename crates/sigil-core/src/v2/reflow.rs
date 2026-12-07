@@ -4,16 +4,16 @@
 //! joined by single spaces and cut into lines with the feasible-longest
 //! dynamic program that upstream's `wrap_line` used on whitespace runs, lifted
 //! here from physical lines to atoms. Each line is the longest run of atoms
-//! that fits the prose width and passes [`safe_prose_line`], falling back to a
+//! that fits the prose width and passes `safe_prose_line`, falling back to a
 //! shorter run when the rest of the paragraph could not be laid out after the
 //! longest one. A lone overlong atom that holds a protected unit takes its own
 //! line. An atom pinned by a link that spans a line ending is copied verbatim
 //! on lines of its own.
 //!
-//! Modified for Sigil v2: this module is not part of upstream Sigil core.
+//! This module is not part of upstream Sigil core (a new file, not a modification).
 use crate::language::{
     parse::{Facet, Span, line_index_at},
-    text::SourceText,
+    text::{PhysicalLine, SourceText},
     width::{PROSE_WIDTH, prose_content_width},
 };
 
@@ -21,14 +21,14 @@ use super::atoms::{Atom, facet_atoms};
 
 /// A produced line must never read as structure: it may not be `}`, end with
 /// `{` or start with a code fence.
-pub fn safe_prose_line(text: &str) -> bool {
+fn safe_prose_line(text: &str) -> bool {
     let content = text.trim_matches([' ', '\t']);
     content != "}" && !content.ends_with('{') && !content.starts_with("```")
 }
 
 /// The width of `atom` in the shared prose measure: Unicode scalars of the
 /// atom as it will be written, link destinations excluded.
-pub fn atom_width(source: &SourceText, atom: &Atom, destinations: &[Span]) -> usize {
+fn atom_width(source: &SourceText, atom: &Atom, destinations: &[Span]) -> usize {
     let source_width = prose_content_width(source, atom.range, destinations);
     let normalized_away = source.text[atom.range.start..atom.range.end]
         .chars()
@@ -41,11 +41,7 @@ pub fn atom_width(source: &SourceText, atom: &Atom, destinations: &[Span]) -> us
 ///
 /// Returns none when no safe layout exists: an overlong atom without a
 /// protected unit, or a line that cannot avoid being unsafe.
-pub fn layout_lines(
-    source: &SourceText,
-    atoms: &[Atom],
-    destinations: &[Span],
-) -> Option<Vec<String>> {
+fn layout_lines(source: &SourceText, atoms: &[Atom], destinations: &[Span]) -> Option<Vec<String>> {
     let mut lines = Vec::new();
     let mut run_start = 0;
     for (index, atom) in atoms.iter().enumerate() {
@@ -128,15 +124,14 @@ fn safe_run(run: &[Atom]) -> bool {
 /// has no safe layout.
 pub fn reflow_facet(source: &SourceText, facet: &Facet, references: &[Span]) -> Option<String> {
     let first = &source.lines[line_index_at(source, facet.prose_range.start)?];
-    let last = source
+    // Lines are sorted by start: the last one starting before the paragraph's end.
+    let last = &source.lines[source
         .lines
-        .iter()
-        .rev()
-        .find(|line| line.start < facet.prose_range.end)?;
+        .partition_point(|line| line.start < facet.prose_range.end)
+        .checked_sub(1)?];
     let content = &source.text[first.start..first.content_end];
     let indent = &content[..content.len() - content.trim_start_matches([' ', '\t']).len()];
-    let ending_of =
-        |line: &crate::language::text::PhysicalLine| &source.text[line.content_end..line.end];
+    let ending_of = |line: &PhysicalLine| &source.text[line.content_end..line.end];
     let ending = Some(ending_of(first))
         .filter(|e| !e.is_empty())
         .or_else(|| source.lines.iter().map(ending_of).find(|e| !e.is_empty()))

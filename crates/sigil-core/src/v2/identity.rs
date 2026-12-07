@@ -4,17 +4,7 @@ use crate::language::inline::is_source_whitespace;
 
 /// Collapses every run of source whitespace to one space and trims the ends.
 pub fn normalize_whitespace(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for word in text
-        .split(is_source_whitespace)
-        .filter(|word| !word.is_empty())
-    {
-        if !out.is_empty() {
-            out.push(' ');
-        }
-        out.push_str(word);
-    }
-    out
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// The identity of a tag name: whitespace-normalized and case-folded.

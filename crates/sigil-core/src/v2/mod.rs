@@ -1,6 +1,6 @@
 //! Sigil v2 tag-resolution and formatting semantics.
 //!
-//! Modified for Sigil v2: this module is not part of upstream Sigil core.
+//! This module is not part of upstream Sigil core (a new file, not a modification).
 pub mod atoms;
 pub mod definitions;
 pub mod identity;

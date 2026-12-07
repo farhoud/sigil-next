@@ -8,6 +8,7 @@
 //! `SIGIL_BLESS=1` rewrites that snapshot; nothing else does.
 use serde_json::{json, Value};
 use sigil_core::language::{parse::Document, resolve::ResolvedWorkspace, text::SourceText, workspace::Workspace};
+use sigil_core::types::Severity;
 use sigil_core::v2::identity::identity_key;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -107,7 +108,7 @@ fn v2_extract() -> V2 {
     let errors = resolved
         .diagnostics
         .iter()
-        .filter(|d| format!("{:?}", d.severity).to_lowercase() == "error")
+        .filter(|d| matches!(d.severity, Severity::Error))
         .map(|d| (d.code.clone(), d.file_path.clone().unwrap_or_default(), d.range.as_ref().map(|r| r.start), d.range.as_ref().map(|r| r.end)))
         .collect();
     V2 { refs, errors }

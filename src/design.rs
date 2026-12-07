@@ -105,7 +105,7 @@ fn line_at(source: Option<&SourceText>, pos: usize) -> usize {
 }
 
 fn slice(source: Option<&SourceText>, span: Span) -> &str {
-    source.and_then(|s| s.text.get(span.start..span.end)).unwrap_or("")
+    source.and_then(|s| s.slice(&span.range())).unwrap_or("")
 }
 
 fn unix_lines(s: &str) -> String {

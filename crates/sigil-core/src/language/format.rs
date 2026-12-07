@@ -20,7 +20,7 @@ use super::{
     workspace::{CONFIG_PATH, Workspace},
 };
 use crate::{
-    types::{Diagnostic, Severity},
+    types::{Diagnostic, Range, Severity},
     v2::{identity::normalize_whitespace, reflow::reflow_facet},
 };
 use serde_json::{Value, json};
@@ -200,16 +200,12 @@ fn format_pass(
                 .get(&(component, FacetPos { section, unit }))
                 .map_or(&[][..], Vec::as_slice);
             let Some(paragraph) = reflow_facet(source, facet, references) else {
-                let mut diagnostics = without_width(&before.diagnostics);
-                diagnostics.push(diagnostic(
-                    "SIGIL_UNFORMATTABLE_LINE",
+                return unformattable(
+                    before,
+                    &path,
                     "No safe whitespace layout preserves this prose paragraph.",
-                    Location::at(
-                        &path,
-                        Some(Span::new(line.start, source.lines[last].content_end).range()),
-                    ),
-                ));
-                return reject(diagnostics);
+                    Some(Span::new(line.start, source.lines[last].content_end).range()),
+                );
             };
             rendered.push_str(&paragraph);
             blank = false;
@@ -250,6 +246,7 @@ fn format_pass(
             before,
             &path,
             "Reflowing would change structure or resolved source meaning.",
+            None,
         );
     }
     let stable = !verify
@@ -260,7 +257,7 @@ fn format_pass(
                 == Some(rendered.as_str())
         });
     if !stable {
-        return unformattable(before, &path, "Reflowing this source is not stable.");
+        return unformattable(before, &path, "Reflowing this source is not stable.", None);
     }
     FormatResult {
         changed: true,
@@ -269,12 +266,17 @@ fn format_pass(
     }
 }
 
-fn unformattable(before: &ResolvedWorkspace, path: &str, message: &str) -> FormatResult {
+fn unformattable(
+    before: &ResolvedWorkspace,
+    path: &str,
+    message: &str,
+    range: Option<Range>,
+) -> FormatResult {
     let mut diagnostics = without_width(&before.diagnostics);
     diagnostics.push(diagnostic(
         "SIGIL_UNFORMATTABLE_LINE",
         message,
-        Location::at(path, None),
+        Location::at(path, range),
     ));
     reject(diagnostics)
 }

@@ -76,9 +76,7 @@ pub fn scan_region(file_path: &str, source: &SourceText, region: Span) -> Region
             at += 1;
             continue;
         }
-        let before = (at > start)
-            .then(|| text[..at].chars().next_back())
-            .flatten();
+        let before = text[start..at].chars().next_back();
         let first = text[at + 1..].chars().next();
         if (at > start && !is_boundary(before)) || first.is_none_or(is_source_whitespace) {
             at += 1;

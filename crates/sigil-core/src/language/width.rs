@@ -10,7 +10,10 @@ use super::{
     parse::{Facet, Span, line_index_at},
     text::SourceText,
 };
-use crate::{types::Diagnostic, v2::atoms::facet_atoms};
+use crate::{
+    types::Diagnostic,
+    v2::atoms::{Atom, facet_atoms},
+};
 
 pub const PROSE_WIDTH: usize = 79;
 
@@ -41,7 +44,8 @@ pub fn prose_width_diagnostics(
     let mut diagnostics = Vec::new();
     for facet in facets {
         let destinations: Vec<Span> = facet.links.iter().map(|l| l.destination_range).collect();
-        let atoms = facet_atoms(&source.text, facet, references);
+        // Built on the first over-width line only.
+        let mut atoms: Option<Vec<Atom>> = None;
         let first = line_index_at(source, facet.prose_range.start).unwrap_or(0);
         let mut i = first;
         while i < source.lines.len() && source.lines[i].start < facet.prose_range.end {
@@ -53,6 +57,7 @@ pub fn prose_width_diagnostics(
             if prose_content_width(source, range, &destinations) <= PROSE_WIDTH {
                 continue;
             }
+            let atoms = atoms.get_or_insert_with(|| facet_atoms(&source.text, facet, references));
             let on_line = &atoms[atoms.partition_point(|a| a.range.end <= range.start)..];
             let on_line = &on_line[..on_line.partition_point(|a| a.range.start < range.end)];
             // R14: a lone protected unit sits alone on its line; nothing to repair.
