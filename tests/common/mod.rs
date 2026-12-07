@@ -215,9 +215,9 @@ pub fn slotted_golden(comp: &str, contract: &str, prose: &str) -> Option<Value> 
             ]
             .concat();
             for m in ["Booking", "Availability", "Rooms", "Calendar", "Identity"] {
-                v.push(json!({"ClosedDeps": {"subject": m}}));
+                v.push(json!({"ClosedDeps": {"subject": m, "declared_in": "Slotted"}}));
             }
-            v.push(json!({"Acyclic": {"over": ["Identity", "Rooms", "Availability", "Booking", "Calendar"]}}));
+            v.push(json!({"Acyclic": {"over": ["Identity", "Rooms", "Availability", "Booking", "Calendar"], "declared_in": "Slotted"}}));
             v
         }
         ("Slotted", "constraints") if p("Slotted depends on Identity") => vec![dep("Slotted", "Identity"), dep("Slotted", "SharedKernel")],

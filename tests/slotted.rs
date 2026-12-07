@@ -84,7 +84,7 @@ fn test_whole_slotted_greenfield() {
     let rows: Vec<String> = std::fs::read_to_string(&p)
         .unwrap()
         .lines()
-        .map(|l| l.replace(r#"{"Acyclic":{"over":["Identity","Rooms","Availability","Booking","Calendar"]}}"#, ""))
+        .map(|l| l.replace(r#"{"Acyclic":{"over":["Identity","Rooms","Availability","Booking","Calendar"],"declared_in":"Slotted"}}"#, ""))
         .map(|l| l.replace(",]", "]").replace("[,", "[").replace(",,", ","))
         .collect();
     std::fs::write(&p, rows.join("\n")).unwrap();
@@ -318,7 +318,7 @@ fn test_anti_gaming_hollowing_and_answers() {
         v.as_object_mut().unwrap().remove("unformalized");
     });
     let c = ws.check(&["--design-only"]);
-    assert!(c.of("IrStale").iter().any(|d| d.2.contains("bare")), "{:?}", c.all());
+    assert!(c.of("MalformedStateRow").iter().any(|d| d.2.contains("bare")), "{:?}", c.all());
     assert_eq!(c.code, 1);
     let pack = ws.run(&["sync", "--pack", "--component", "Booking"]).1;
     let line = pack.lines().find(|l| l.contains(&key)).expect("hollow row is re-listed as unresolved");

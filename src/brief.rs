@@ -57,7 +57,7 @@ fn red_box(w: &World, base: &str, rep: &crate::kernel::Report) -> Option<String>
 }
 
 fn read_all_bindings(root: &Path) -> Vec<Binding> {
-    Store::new(root).bindings()
+    Store::new(root).bindings().0
 }
 
 pub fn brief(w: &World, o: &BriefOpts) -> String {
@@ -167,7 +167,7 @@ pub enum Origin {
     Agent,
 }
 
-pub const KINDS: [&str; 4] = ["DEFENDED", "FIXED", "ACCEPTED-RISK", "REFUTED"];
+pub const KINDS: [&str; 4] = crate::store::ANSWER_KINDS;
 
 /// Append a typed human answer. Returns the stored row and whether it is flagged `STAMPED`.
 pub fn record_answer(root: &Path, comp: &str, challenge: &str, kind: &str, text: &str, origin: Origin) -> Result<(Answer, bool), String> {

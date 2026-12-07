@@ -5,11 +5,13 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+/// `Tag` targets are legal only in `Fact::Imports` (and `Imports` accepts nothing else).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Target {
     Comp(String),
     Path(String),
     Pkg(String),
+    Tag { comp: String, tag: String },
 }
 
 /// `only_importer ⊆ (Tag + Comp) × 𝒫(Comp)`: the protected thing.
@@ -19,13 +21,16 @@ pub enum Prot {
     Comp(String),
 }
 
+/// `Imports`: `subject` imports the symbol of a Tag. `Kernel`: `comp` is shared vocabulary exempt from every `ClosedDeps`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Fact {
     Forbids { subject: String, target: Target, declared_in: String },
     Allows { subject: String, target: Target, declared_in: String },
-    ClosedDeps { subject: String },
-    Acyclic { over: Vec<String> },
+    ClosedDeps { subject: String, declared_in: String },
+    Acyclic { over: Vec<String>, declared_in: String },
     Depends { subject: String, target: Target },
+    Imports { subject: String, target: Target },
+    Kernel { comp: String, declared_in: String },
     OnlyImporter { of: Prot, allowed: Vec<String>, declared_in: String },
     Exposes { tag: String },
     Claim { tag: String },
@@ -134,22 +139,35 @@ pub struct Proof {
     pub dep_closure_hash: String,
 }
 
+/// A stored row that cannot be trusted: reported as `MalformedStateRow` at `at` (`<folder>/<Comp>.jsonl:<line>`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StateErr {
+    pub at: String,
+    pub msg: String,
+}
+
 pub struct Store {
     pub root: PathBuf,
 }
 
-pub fn read_jsonl<T: DeserializeOwned>(p: &Path) -> (Vec<T>, Vec<String>) {
+/// Rows with their 1-based line numbers, plus `(line, error)` for every line that does not parse.
+pub fn read_jsonl_lines<T: DeserializeOwned>(p: &Path) -> (Vec<(usize, T)>, Vec<(usize, String)>) {
     let (mut rows, mut errs) = (vec![], vec![]);
     for (i, l) in std::fs::read_to_string(p).unwrap_or_default().lines().enumerate() {
         if l.trim().is_empty() {
             continue;
         }
         match serde_json::from_str(l) {
-            Ok(r) => rows.push(r),
-            Err(e) => errs.push(format!("{}:{}: {e}", p.display(), i + 1)),
+            Ok(r) => rows.push((i + 1, r)),
+            Err(e) => errs.push((i + 1, e.to_string())),
         }
     }
     (rows, errs)
+}
+
+pub fn read_jsonl<T: DeserializeOwned>(p: &Path) -> (Vec<T>, Vec<String>) {
+    let (rows, errs) = read_jsonl_lines(p);
+    (rows.into_iter().map(|r| r.1).collect(), errs.into_iter().map(|(l, e)| format!("{}:{l}: {e}", p.display())).collect())
 }
 
 /// Sorted JSONL, written to a temp file then renamed (atomic per file).
@@ -169,26 +187,41 @@ impl Store {
     pub fn path(&self, dir: &str, comp: &str) -> PathBuf {
         self.root.join(".sigil").join(dir).join(format!("{comp}.jsonl"))
     }
-    pub fn read_all<T: DeserializeOwned>(&self, dir: &str) -> (Vec<(String, T)>, Vec<String>) {
+    /// Every row of `<dir>/*.jsonl`, valid under `shape`, as `(Comp, row)`. A line that does not parse, or whose
+    /// structure `shape` rejects, is reported as a `StateErr` at `<dir>/<Comp>.jsonl:<line>` and feeds nothing.
+    pub fn read_all<T: DeserializeOwned>(&self, dir: &str, shape: &dyn Fn(&T) -> Result<(), String>) -> (Vec<(String, T)>, Vec<StateErr>) {
         let (mut out, mut errs) = (vec![], vec![]);
         let Ok(rd) = std::fs::read_dir(self.root.join(".sigil").join(dir)) else { return (out, errs) };
         let mut names: Vec<_> = rd.flatten().filter_map(|e| e.file_name().to_str().and_then(|n| n.strip_suffix(".jsonl")).map(String::from)).collect();
         names.sort();
         for c in names {
-            let (rows, e) = read_jsonl::<T>(&self.path(dir, &c));
-            out.extend(rows.into_iter().map(|r| (c.clone(), r)));
-            errs.extend(e);
+            let at = |l: usize| format!("{dir}/{c}.jsonl:{l}");
+            let (rows, bad) = read_jsonl_lines::<T>(&self.path(dir, &c));
+            errs.extend(bad.into_iter().map(|(l, e)| StateErr { at: at(l), msg: format!("unparseable row: {e}") }));
+            for (l, r) in rows {
+                match shape(&r) {
+                    Ok(()) => out.push((c.clone(), r)),
+                    Err(msg) => errs.push(StateErr { at: at(l), msg }),
+                }
+            }
         }
         (out, errs)
     }
-    pub fn ir(&self) -> (Vec<(String, IrRow)>, Vec<String>) {
-        self.read_all("ir")
+    /// IR rows are parse-checked here; their structure is checked against the facet in `validate_row`.
+    pub fn ir(&self) -> (Vec<(String, IrRow)>, Vec<StateErr>) {
+        self.read_all("ir", &|_| Ok(()))
     }
-    pub fn bindings(&self) -> Vec<Binding> {
-        self.read_all::<Binding>("bindings").0.into_iter().map(|b| b.1).collect()
+    pub fn bindings(&self) -> (Vec<Binding>, Vec<StateErr>) {
+        let (rows, errs) = self.read_all::<Binding>("bindings", &binding_shape);
+        (rows.into_iter().map(|b| b.1).collect(), errs)
     }
-    pub fn answers(&self) -> Vec<Answer> {
-        self.read_all::<Answer>("answers").0.into_iter().map(|b| b.1).collect()
+    pub fn answers(&self) -> (Vec<Answer>, Vec<StateErr>) {
+        let (rows, errs) = self.read_all::<Answer>("answers", &answer_shape);
+        (rows.into_iter().map(|b| b.1).collect(), errs)
+    }
+    /// 1-based line of the IR row `key` in `ir/<comp>.jsonl`, for diagnostics.
+    pub fn ir_line(&self, comp: &str, key: &str) -> Option<usize> {
+        read_jsonl_lines::<IrRow>(&self.path("ir", comp)).0.into_iter().find(|(_, r)| r.key == key).map(|(l, _)| l)
     }
     pub fn ratchet(&self) -> BTreeMap<String, RatchetEntry> {
         std::fs::read_to_string(self.root.join(".sigil/ratchet.lock")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
@@ -204,25 +237,140 @@ impl Store {
     }
 }
 
-/// Hollow-facet defense. `Err(reason)` means the row must be rejected.
-pub fn validate_row(row: &IrRow, facet: &Facet, comps: &BTreeSet<String>) -> Result<(), String> {
-    if !COMPILED.contains(&facet.contract.as_str()) {
-        return Err(format!("{} is not compiled", facet.contract));
-    }
-    if row.facts.is_empty() && row.unformalized.is_none() {
-        return Err("bare `facts: []` is rejected: zero-fact rows need a closed `unformalized` code".into());
-    }
-    if let Some(u) = &row.unformalized {
-        if !UNFORMALIZED.contains(&u.as_str()) {
-            return Err(format!("unformalized `{u}` is not in the closed enum"));
+/// Why a row was refused. `Malformed` is `MalformedStateRow`; `Hollowed` is `FactsHollowed` (the name-mention gate).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RowError {
+    Malformed(String),
+    Hollowed(String),
+}
+
+impl std::fmt::Display for RowError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            RowError::Malformed(w) => write!(f, "malformed row: {w}"),
+            RowError::Hollowed(w) => write!(f, "FactsHollowed: {w}"),
         }
-        if !row.facts.is_empty() {
-            return Err("row has both facts and `unformalized`".into());
+    }
+}
+
+impl From<RowError> for String {
+    fn from(e: RowError) -> String {
+        e.to_string()
+    }
+}
+
+pub const ANSWER_KINDS: [&str; 4] = ["DEFENDED", "FIXED", "ACCEPTED-RISK", "REFUTED"];
+
+fn nonempty(fields: &[(&str, &str)]) -> Result<(), String> {
+    match fields.iter().find(|f| f.1.trim().is_empty()) {
+        Some(f) => Err(format!("empty `{}`", f.0)),
+        None => Ok(()),
+    }
+}
+
+pub fn is_sha16(s: &str) -> bool {
+    s.len() == 16 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn target_shape(t: &Target, tag_only: bool) -> Result<(), String> {
+    match (t, tag_only) {
+        (Target::Tag { comp, tag }, true) => nonempty(&[("target comp", comp), ("target tag", tag)]),
+        (_, true) => Err("`Imports` needs a Tag target".into()),
+        (Target::Tag { .. }, false) => Err("a Tag target is legal only in `Imports`".into()),
+        (Target::Comp(x) | Target::Path(x) | Target::Pkg(x), false) => nonempty(&[("target", x)]),
+    }
+}
+
+/// Structure of one fact beyond serde: non-empty identifiers, and Tag targets only where legal.
+pub fn fact_shape(f: &Fact) -> Result<(), String> {
+    match f {
+        Fact::Forbids { subject, target, declared_in } | Fact::Allows { subject, target, declared_in } => {
+            nonempty(&[("subject", subject), ("declared_in", declared_in)])?;
+            target_shape(target, false)
         }
-        if facet.contract == "constraints" {
-            if let Some(c) = comps.iter().find(|c| **c != facet.comp && word_in(c, &facet.prose)) {
-                return Err(format!("constraints facet names component `{c}` but is `unformalized`"));
+        Fact::Depends { subject, target } => {
+            nonempty(&[("subject", subject)])?;
+            target_shape(target, false)
+        }
+        Fact::Imports { subject, target } => {
+            nonempty(&[("subject", subject)])?;
+            target_shape(target, true)
+        }
+        Fact::ClosedDeps { subject, declared_in } => nonempty(&[("subject", subject), ("declared_in", declared_in)]),
+        Fact::Acyclic { over, declared_in } => {
+            nonempty(&[("declared_in", declared_in)])?;
+            over.iter().try_for_each(|c| nonempty(&[("over", c)]))
+        }
+        Fact::Kernel { comp, declared_in } => nonempty(&[("comp", comp), ("declared_in", declared_in)]),
+        Fact::OnlyImporter { of, allowed, declared_in } => {
+            nonempty(&[("declared_in", declared_in)])?;
+            match of {
+                Prot::Tag { comp, tag } => nonempty(&[("comp", comp), ("tag", tag)])?,
+                Prot::Comp(c) => nonempty(&[("comp", c)])?,
             }
+            allowed.iter().try_for_each(|c| nonempty(&[("allowed", c)]))
+        }
+        Fact::Exposes { tag } | Fact::Claim { tag } => nonempty(&[("tag", tag)]),
+        Fact::Rule { id, .. } => nonempty(&[("rule id", id)]),
+    }
+}
+
+/// Facet-independent structure of an IR row: 16-hex `sha`, `facts` xor `unformalized`, closed enum, valid facts.
+pub fn row_shape(row: &IrRow) -> Result<(), String> {
+    if !is_sha16(&row.sha) {
+        return Err(format!("sha `{}` is not 16 lowercase hex digits", row.sha));
+    }
+    nonempty(&[("key", &row.key)])?;
+    match (&row.unformalized, row.facts.is_empty()) {
+        (None, true) => return Err("bare `facts: []` is rejected: zero-fact rows need a closed `unformalized` code".into()),
+        (Some(_), false) => return Err("row has both facts and `unformalized`".into()),
+        (Some(u), true) if !UNFORMALIZED.contains(&u.as_str()) => return Err(format!("unformalized `{u}` is not in the closed enum")),
+        _ => {}
+    }
+    row.facts.iter().try_for_each(fact_shape)
+}
+
+pub fn binding_shape(b: &Binding) -> Result<(), String> {
+    match b {
+        Binding::Implements { comp, tag, sym, .. } => nonempty(&[("comp", comp), ("tag", tag), ("sym", sym)]),
+        Binding::ImplementsRule { comp, rule, sym, .. } => nonempty(&[("comp", comp), ("rule", rule), ("sym", sym)]),
+        Binding::TestedBy { comp, rule, test } => nonempty(&[("comp", comp), ("rule", rule), ("test", test)]),
+        Binding::Anchor { comp, rule, file, lines, .. } => {
+            nonempty(&[("comp", comp), ("rule", rule), ("file", file)])?;
+            if lines[0] < 1 || lines[0] > lines[1] {
+                return Err(format!("Anchor lines {lines:?} must satisfy 1 <= a <= b"));
+            }
+            Ok(())
+        }
+        Binding::Probe { comp, rule, glob, pattern, expect } => {
+            nonempty(&[("comp", comp), ("rule", rule), ("glob", glob), ("pattern", pattern)])?;
+            if expect != "present" && expect != "absent" {
+                return Err(format!("Probe expect `{expect}` must be `present` or `absent`"));
+            }
+            Ok(())
+        }
+        Binding::Waives { comp, sym, group } => nonempty(&[("comp", comp), ("sym", sym), ("group", group)]),
+    }
+}
+
+pub fn answer_shape(a: &Answer) -> Result<(), String> {
+    nonempty(&[("comp", &a.comp), ("challenge", &a.challenge)])?;
+    if !ANSWER_KINDS.contains(&a.kind.as_str()) {
+        return Err(format!("answer kind `{}` must be one of {ANSWER_KINDS:?}", a.kind));
+    }
+    Ok(())
+}
+
+/// Hollow-facet defense. `Err` means the row must be rejected: `Malformed` for structure, `Hollowed` for the
+/// name-mention gate. The `sha` comparison against the facet is the caller's (a mismatch is `IrStale`, not malformed).
+pub fn validate_row(row: &IrRow, facet: &Facet, comps: &BTreeSet<String>) -> Result<(), RowError> {
+    if !COMPILED.contains(&facet.contract.as_str()) {
+        return Err(RowError::Malformed(format!("{} is not compiled", facet.contract)));
+    }
+    row_shape(row).map_err(RowError::Malformed)?;
+    if row.unformalized.is_some() && facet.contract == "constraints" {
+        if let Some(c) = comps.iter().find(|c| **c != facet.comp && word_in(c, &facet.prose)) {
+            return Err(RowError::Hollowed(format!("constraints facet names component `{c}` but is `unformalized`")));
         }
     }
     Ok(())
@@ -239,19 +387,19 @@ pub fn word_in(w: &str, s: &str) -> bool {
 
 pub fn fact_refs(f: &Fact) -> Vec<&str> {
     fn tg(t: &Target) -> Vec<&str> {
-        if let Target::Comp(c) = t {
-            vec![c.as_str()]
-        } else {
-            vec![]
+        match t {
+            Target::Comp(c) | Target::Tag { comp: c, .. } => vec![c.as_str()],
+            _ => vec![],
         }
     }
     match f {
         Fact::Forbids { subject, target, declared_in } | Fact::Allows { subject, target, declared_in } => {
             [vec![subject.as_str(), declared_in.as_str()], tg(target)].concat()
         }
-        Fact::Depends { subject, target } => [vec![subject.as_str()], tg(target)].concat(),
-        Fact::ClosedDeps { subject } => vec![subject],
-        Fact::Acyclic { over } => over.iter().map(|s| s.as_str()).collect(),
+        Fact::Depends { subject, target } | Fact::Imports { subject, target } => [vec![subject.as_str()], tg(target)].concat(),
+        Fact::ClosedDeps { subject, declared_in } => vec![subject, declared_in],
+        Fact::Acyclic { over, declared_in } => over.iter().map(|s| s.as_str()).chain([declared_in.as_str()]).collect(),
+        Fact::Kernel { comp, declared_in } => vec![comp, declared_in],
         Fact::OnlyImporter { of, allowed, declared_in } => {
             let mut v: Vec<&str> = allowed.iter().map(|s| s.as_str()).chain([declared_in.as_str()]).collect();
             match of {
@@ -260,5 +408,155 @@ pub fn fact_refs(f: &Fact) -> Vec<&str> {
             v
         }
         _ => vec![],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(facts: Vec<Fact>, unformalized: Option<&str>) -> IrRow {
+        IrRow { key: "constraints:W:d4ff9c39".into(), sha: "0123456789abcdef".into(), facts, unformalized: unformalized.map(String::from) }
+    }
+    fn tag(c: &str, t: &str) -> Target {
+        Target::Tag { comp: c.into(), tag: t.into() }
+    }
+    fn facet(contract: &str, prose: &str) -> Facet {
+        Facet { comp: "A".into(), contract: contract.into(), group: None, prose: prose.into(), fence: None, line: 1, defs: vec![], refs: vec![] }
+    }
+
+    #[test]
+    fn new_and_changed_facts_round_trip_through_serde() {
+        let facts = vec![
+            Fact::Kernel { comp: "K".into(), declared_in: "A".into() },
+            Fact::Imports { subject: "A".into(), target: tag("B", "room") },
+            Fact::ClosedDeps { subject: "A".into(), declared_in: "A".into() },
+            Fact::Acyclic { over: vec!["A".into(), "B".into()], declared_in: "A".into() },
+        ];
+        let json = serde_json::to_string(&facts).unwrap();
+        assert!(json.contains(r#"{"Imports":{"subject":"A","target":{"Tag":{"comp":"B","tag":"room"}}}}"#), "{json}");
+        assert_eq!(serde_json::from_str::<Vec<Fact>>(&json).unwrap(), facts);
+        assert!(facts.iter().all(|f| f.structural()));
+        assert!(row(facts, None).facts.iter().all(|f| fact_shape(f).is_ok()));
+    }
+
+    #[test]
+    fn declared_in_is_required_on_closed_deps_and_acyclic() {
+        assert!(serde_json::from_str::<Fact>(r#"{"ClosedDeps":{"subject":"A"}}"#).is_err());
+        assert!(serde_json::from_str::<Fact>(r#"{"Acyclic":{"over":["A"]}}"#).is_err());
+    }
+
+    #[test]
+    fn fact_refs_cover_the_new_shapes() {
+        let k = Fact::Kernel { comp: "K".into(), declared_in: "A".into() };
+        assert_eq!(fact_refs(&k), ["K", "A"]);
+        let i = Fact::Imports { subject: "A".into(), target: tag("B", "room") };
+        assert_eq!(fact_refs(&i), ["A", "B"]);
+        assert_eq!(fact_refs(&Fact::ClosedDeps { subject: "A".into(), declared_in: "S".into() }), ["A", "S"]);
+        assert_eq!(fact_refs(&Fact::Acyclic { over: vec!["A".into(), "B".into()], declared_in: "S".into() }), ["A", "B", "S"]);
+    }
+
+    #[test]
+    fn tag_targets_are_legal_only_in_imports() {
+        let t = tag("B", "room");
+        for f in [
+            Fact::Forbids { subject: "A".into(), target: t.clone(), declared_in: "A".into() },
+            Fact::Allows { subject: "A".into(), target: t.clone(), declared_in: "A".into() },
+            Fact::Depends { subject: "A".into(), target: t.clone() },
+        ] {
+            assert!(fact_shape(&f).unwrap_err().contains("Tag"), "{f:?}");
+        }
+        assert!(fact_shape(&Fact::Imports { subject: "A".into(), target: Target::Comp("B".into()) }).unwrap_err().contains("Imports"));
+        assert!(fact_shape(&Fact::Imports { subject: "A".into(), target: tag("B", "") }).unwrap_err().contains("empty"));
+        assert!(fact_shape(&Fact::Imports { subject: "A".into(), target: t }).is_ok());
+    }
+
+    #[test]
+    fn identifiers_must_be_non_empty() {
+        assert!(fact_shape(&Fact::Exposes { tag: " ".into() }).unwrap_err().contains("empty"));
+        assert!(fact_shape(&Fact::Rule { id: "".into(), tag: "t".into(), summary: "s".into() }).is_err());
+        assert!(fact_shape(&Fact::Depends { subject: "".into(), target: Target::Comp("B".into()) }).is_err());
+    }
+
+    #[test]
+    fn row_shape_rules() {
+        let ok = vec![Fact::Exposes { tag: "t".into() }];
+        assert!(row_shape(&row(ok.clone(), None)).is_ok());
+        assert!(row_shape(&row(vec![], Some("background_prose"))).is_ok());
+        assert!(row_shape(&row(vec![], None)).unwrap_err().contains("bare"));
+        assert!(row_shape(&row(ok.clone(), Some("background_prose"))).unwrap_err().contains("both"));
+        assert!(row_shape(&row(vec![], Some("too_hard"))).unwrap_err().contains("closed enum"));
+        for bad in ["zz", "0123456789ABCDEF", "0123456789abcde", ""] {
+            let mut r = row(ok.clone(), None);
+            r.sha = bad.into();
+            assert!(row_shape(&r).unwrap_err().contains("sha"), "{bad}");
+        }
+    }
+
+    #[test]
+    fn validate_row_separates_malformed_from_hollowed() {
+        let comps: BTreeSet<String> = ["A".to_string(), "B".to_string()].into();
+        let f = facet("constraints", "A must not import B.");
+        assert!(matches!(validate_row(&row(vec![], None), &f, &comps), Err(RowError::Malformed(w)) if w.contains("bare")));
+        assert!(matches!(validate_row(&row(vec![], Some("background_prose")), &f, &comps), Err(RowError::Hollowed(w)) if w.contains("names component `B`")));
+        assert!(validate_row(&row(vec![], Some("background_prose")), &facet("constraints", "Nothing here."), &comps).is_ok());
+        assert!(matches!(validate_row(&row(vec![], None), &facet("goal", ""), &comps), Err(RowError::Malformed(w)) if w.contains("not compiled")));
+        let e = RowError::Malformed("x".into());
+        assert_eq!(String::from(e), "malformed row: x");
+        assert_eq!(RowError::Hollowed("y".into()).to_string(), "FactsHollowed: y");
+    }
+
+    #[test]
+    fn binding_shape_rules() {
+        let probe = |expect: &str| Binding::Probe { comp: "A".into(), rule: "r".into(), glob: "*.ts".into(), pattern: "p".into(), expect: expect.into() };
+        assert!(binding_shape(&probe("present")).is_ok() && binding_shape(&probe("absent")).is_ok());
+        assert!(binding_shape(&probe("bogus")).unwrap_err().contains("expect"));
+        let anchor = |a, b| Binding::Anchor { comp: "A".into(), rule: "r".into(), file: "f".into(), lines: [a, b], fp: "x".into() };
+        assert!(binding_shape(&anchor(1, 1)).is_ok() && binding_shape(&anchor(2, 9)).is_ok());
+        assert!(binding_shape(&anchor(5, 1)).unwrap_err().contains("lines"));
+        assert!(binding_shape(&anchor(0, 3)).unwrap_err().contains("lines"));
+        let w = Binding::Waives { comp: "A".into(), sym: "".into(), group: "g".into() };
+        assert!(binding_shape(&w).unwrap_err().contains("empty"));
+    }
+
+    #[test]
+    fn answer_shape_rules() {
+        let a = |kind: &str| Answer {
+            comp: "A".into(),
+            challenge: "c".into(),
+            code_fp: "0".into(),
+            kind: kind.into(),
+            by: "tty:x".into(),
+            answer: "t".into(),
+            rule: None,
+        };
+        for k in ANSWER_KINDS {
+            assert!(answer_shape(&a(k)).is_ok(), "{k}");
+        }
+        assert!(answer_shape(&a("MAYBE")).unwrap_err().contains("kind"));
+    }
+
+    #[test]
+    fn read_all_reports_parse_and_shape_errors_with_line_numbers_and_drops_them() {
+        let root = std::env::temp_dir().join(format!("sigil-store-unit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let st = Store::new(&root);
+        let good = r#"{"kind":"Waives","comp":"A","sym":"f::g","group":"x"}"#;
+        let bad_probe = r#"{"kind":"Probe","comp":"A","rule":"r","glob":"g","pattern":"p","expect":"bogus"}"#;
+        std::fs::create_dir_all(root.join(".sigil/bindings")).unwrap();
+        std::fs::write(st.path("bindings", "A"), format!("{good}\n\n{{nope\n{bad_probe}\n")).unwrap();
+        let (rows, errs) = st.bindings();
+        assert_eq!(rows.len(), 1, "only the sound row survives");
+        let at: Vec<&str> = errs.iter().map(|e| e.at.as_str()).collect();
+        assert_eq!(at, ["bindings/A.jsonl:3", "bindings/A.jsonl:4"]);
+        assert!(errs[0].msg.contains("unparseable") && errs[1].msg.contains("expect"));
+        // a missing folder is not an error
+        assert_eq!(st.answers(), (vec![], vec![]));
+        // IR rows keep their line numbers for diagnostics
+        std::fs::create_dir_all(root.join(".sigil/ir")).unwrap();
+        write_jsonl(&st.path("ir", "A"), &[row(vec![], Some("background_prose"))]).unwrap();
+        assert_eq!(st.ir_line("A", "constraints:W:d4ff9c39"), Some(1));
+        assert_eq!(st.ir_line("A", "nope"), None);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

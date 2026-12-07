@@ -2,7 +2,7 @@
 //! Objects: Comp/Tag/Rule = strings, Sym = `file::name`, Target = `store::Target`, Test = `file::title`.
 use crate::config::{self, glob, Config, Strict};
 use crate::design::Design;
-use crate::store::{self, Answer, Binding, Fact, IrRow, Proof, Prot, RatchetEntry, Store, Target};
+use crate::store::{self, Answer, Binding, Fact, IrRow, Proof, Prot, RatchetEntry, RowError, StateErr, Store, Target};
 use crate::ts::{self, FileFacts};
 use crate::{sha_hex, Diag, Sev};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -23,7 +23,7 @@ pub struct World {
     pub cfg: Config,
     pub design: Design,
     pub ir: Vec<(String, IrRow)>,
-    pub ir_errs: Vec<String>,
+    pub state_errs: Vec<StateErr>,
     pub bindings: Vec<Binding>,
     pub answers: Vec<Answer>,
     pub ratchet: BTreeMap<String, RatchetEntry>,
@@ -39,7 +39,11 @@ impl World {
         let cfg = Config::load(root)?;
         let design = Design::load(root, &cfg);
         let st = Store::new(root);
-        let (ir, ir_errs) = st.ir();
+        let (ir, mut state_errs) = st.ir();
+        let (bindings, e) = st.bindings();
+        state_errs.extend(e);
+        let (answers, e) = st.answers();
+        state_errs.extend(e);
         let files = config::walk(root);
         let code = ts::load_code(root, &files);
         let (mut file_comp, mut scope_diags) = (BTreeMap::new(), vec![]);
@@ -57,9 +61,9 @@ impl World {
             cfg,
             design,
             ir,
-            ir_errs,
-            bindings: st.bindings(),
-            answers: st.answers(),
+            state_errs,
+            bindings,
+            answers,
             ratchet: st.ratchet(),
             proofs: st.proofs(),
             files,
@@ -200,6 +204,7 @@ fn tkey(t: &Target) -> String {
         Target::Comp(c) => format!("Comp:{c}"),
         Target::Path(p) => format!("Path:{p}"),
         Target::Pkg(p) => format!("Pkg:{p}"),
+        Target::Tag { comp, tag } => format!("Tag:{comp}:{tag}"),
     }
 }
 
@@ -280,11 +285,12 @@ pub fn stamped(text: &str, idents: &BTreeSet<String>) -> bool {
 
 pub fn check(w: &World, o: &Opts) -> Report {
     let mut r = Report::default();
+    let st = Store::new(&w.root);
     let esc = |d: Sev, e: Sev| if o.strict || o.gate { e } else { d };
     let comps: BTreeSet<String> = w.design.comps().map(|c| c.name.clone()).collect();
     r.diags.extend(w.design.diags.iter().cloned());
     r.diags.extend(w.scope_diags.iter().cloned());
-    r.diags.extend(w.ir_errs.iter().map(|e| Diag::new("IrStale", Sev::Err, e.clone(), "unparseable IR row (untrusted)")));
+    r.diags.extend(w.state_errs.iter().map(|e| Diag::new("MalformedStateRow", Sev::Err, e.at.clone(), e.msg.clone())));
 
     // ---- Law 5: prose-to-IR coherence + anti-hollowing; only validated rows feed the relations.
     let base_rows = o.base.as_deref().map(|b| base_ir(w, b)).unwrap_or_default();
@@ -295,14 +301,26 @@ pub fn check(w: &World, o: &Opts) -> Report {
             r.diags.push(Diag::new("IrStale", Sev::Err, format!("{}:{key}", f.comp), "facet has no compiled IR row (run `sigil sync`)"));
             continue;
         };
-        if row.sha[..8.min(row.sha.len())] != f.sha()[..8] {
+        if !store::is_sha16(&row.sha) {
+            let at = format!("ir/{}.jsonl:{}", f.comp, st.ir_line(&f.comp, &key).unwrap_or(0));
+            r.diags.push(Diag::new("MalformedStateRow", Sev::Err, at, format!("{key}: sha `{}` is not 16 lowercase hex digits", row.sha)));
+            continue;
+        }
+        if row.sha[..8] != f.sha()[..8] {
             r.diags.push(Diag::new("IrStale", Sev::Err, format!("{}:{key}", f.comp), "row sha does not match facet content"));
             continue;
         }
-        if let Err(why) = store::validate_row(row, f, &comps) {
-            let (code, sev) = if why.contains("names component") { ("FactsHollowed", esc(Sev::Warn, Sev::Err)) } else { ("IrStale", Sev::Err) };
-            r.diags.push(Diag::new(code, sev, format!("{}:{key}", f.comp), why));
-            continue;
+        match store::validate_row(row, f, &comps) {
+            Ok(()) => {}
+            Err(RowError::Hollowed(why)) => {
+                r.diags.push(Diag::new("FactsHollowed", esc(Sev::Warn, Sev::Err), format!("{}:{key}", f.comp), why));
+                continue;
+            }
+            Err(RowError::Malformed(why)) => {
+                let at = format!("ir/{}.jsonl:{}", f.comp, st.ir_line(&f.comp, &key).unwrap_or(0));
+                r.diags.push(Diag::new("MalformedStateRow", Sev::Err, at, format!("{key}: {why}")));
+                continue;
+            }
         }
         if let Some(b) = base_rows.get(&(f.comp.clone(), key.clone())) {
             if !b.facts.is_empty() && row.facts.is_empty() {
@@ -339,10 +357,10 @@ pub fn check(w: &World, o: &Opts) -> Report {
                 depends.push((subject.clone(), t.clone(), None::<String>));
                 dep.entry(subject.clone()).or_default().insert(t.clone());
             }
-            Fact::ClosedDeps { subject } => {
+            Fact::ClosedDeps { subject, .. } => {
                 closed.insert(subject.clone());
             }
-            Fact::Acyclic { over } => acyclic.push(over.clone()),
+            Fact::Acyclic { over, .. } => acyclic.push(over.clone()),
             Fact::OnlyImporter { of, allowed, declared_in } => only.push((of.clone(), allowed.clone(), declared_in.clone())),
             Fact::Exposes { tag } => {
                 exposes.insert((owner.clone(), tag.clone()));
