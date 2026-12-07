@@ -560,3 +560,213 @@ fn report_challenges_are_the_one_list_brief_and_answer_read() {
         sigil::brief::record_answer(&ws.root, "Rooms", "seed:catch-swallow:src/rooms/impl.ts::nope", "DEFENDED", text, sigil::brief::Origin::Tty("a".into()));
     assert!(e.unwrap_err().contains("unknown challenge"));
 }
+
+// ---- U7: erosion challenge and anti-hollowing (KTD11, KTD12) ----
+
+const ROOMS_RULE_PARA: &str = "  constraints {\n    Rooms keeps one *rooms rule*.\n  }\n";
+
+fn dep_fact(t: &str) -> Value {
+    json!({"Depends": {"subject": "Rooms", "target": {"Comp": t}}})
+}
+
+fn rooms_rule() -> Value {
+    json!({"Rule": {"id": "r_rooms", "tag": "x", "summary": "x"}})
+}
+
+fn set_rooms_facts(ws: &Ws, facts: Vec<Value>) {
+    tamper(ws, "Rooms", "r_rooms", &|v| v["facts"] = json!(facts));
+}
+
+/// `(base, head)`: two copies of one compiled workspace in which Rooms' constraints row holds three facts
+/// (`Rule r_rooms`, `Depends Calendar`, `Depends Booking`) plus an `Exposes`/`Claim` pair.
+fn pair(tag: &str) -> (Ws, Ws) {
+    let (b, h) = (base(&format!("{tag}-b")), base(&format!("{tag}-h")));
+    for ws in [&b, &h] {
+        set_rooms_facts(ws, vec![rooms_rule(), dep_fact("Calendar"), dep_fact("Booking")]);
+    }
+    (b, h)
+}
+
+fn root_of(ws: &Ws) -> &str {
+    ws.root.to_str().unwrap()
+}
+
+/// `check --design-only` with `--base` (and `--gate`), returning the `FactsHollowed` findings and the exit code.
+fn hollowed(head: &Ws, base: &Ws, gate: bool) -> (Vec<(String, String, String)>, i32) {
+    let mut a = vec!["--design-only"];
+    if gate {
+        a.push("--gate");
+    }
+    a.extend(["--base", root_of(base)]);
+    let c = head.check(&a);
+    (c.of("FactsHollowed"), c.code)
+}
+
+fn tty() -> sigil::brief::Origin {
+    sigil::brief::Origin::Tty("alice".into())
+}
+
+const EROSION: &str = "erosion:Rooms";
+const CITES: &str = "the Calendar dependency was dropped on purpose because Rooms no longer reads its slots";
+const CITES_NONE: &str = "this was reviewed carefully and the change is perfectly harmless in every way";
+
+fn answer(ws: &Ws, kind: &str, text: &str, base: Option<&str>) -> Result<bool, String> {
+    sigil::brief::record_answer_with_base(&ws.root, "Rooms", EROSION, kind, text, tty(), base).map(|r| r.1)
+}
+
+#[test]
+fn rewording_a_rule_facet_to_unformalized_is_erosion_err_under_gate_and_warn_locally() {
+    let base = base("e-reword-b");
+    let head = self::base("e-reword-h");
+    head.replace("app.sigil", "Rooms keeps one *rooms rule*.", "Rooms keeps one *rooms rule*, restated.");
+    let g = |_: &str, contract: &str, prose: &str| if prose.contains("restated") { None } else { golden("Rooms", contract, prose) };
+    let st = head.compile(&g, &|_, _, _| None);
+    assert_eq!(st.fallbacks, 0, "{st:?}");
+    let (fh, code) = hollowed(&head, &base, true);
+    assert_eq!((fh.len(), fh[0].0.as_str(), code), (1, "Err", 1), "{fh:?}");
+    assert!(fh[0].2.contains(EROSION) && fh[0].2.contains("sigil answer"), "{fh:?}");
+    let (fh, code) = hollowed(&head, &base, false);
+    assert_eq!((fh.len(), fh[0].0.as_str(), code), (1, "Warn", 0), "{fh:?}");
+    // evaluated in a full (non design-only) check as well
+    let c = head.check(&["--gate", "--base", root_of(&base)]);
+    assert_eq!(c.of("FactsHollowed").len(), 1, "{:?}", c.all());
+}
+
+#[test]
+fn deleted_rule_with_its_paragraph_stays_err_until_a_matching_tty_answer() {
+    let (base, head) = pair("e-delete");
+    head.replace("app.sigil", ROOMS_RULE_PARA, "");
+    head.compile(&golden, &|_, _, _| None);
+    let (fh, code) = hollowed(&head, &base, true);
+    assert_eq!((fh.len(), fh[0].0.as_str(), code), (1, "Err", 1), "{fh:?}");
+    assert_eq!(hollowed(&head, &base, false).0[0].0, "Warn");
+    // an answer written for the dropped identifiers clears it, under the gate as well
+    let stamped = answer(&head, "DEFENDED", "the r_rooms rule was retired together with its paragraph on purpose", Some(root_of(&base))).unwrap();
+    assert!(!stamped);
+    let (fh, code) = hollowed(&head, &base, true);
+    assert_eq!((fh.len(), code), (0, 0), "{fh:?}");
+    assert!(hollowed(&head, &base, false).0.is_empty());
+}
+
+#[test]
+fn dropping_another_fact_changes_code_fp_and_reopens_the_challenge() {
+    let (base, head) = pair("e-reopen");
+    set_rooms_facts(&head, vec![rooms_rule(), dep_fact("Calendar")]);
+    assert_eq!(hollowed(&head, &base, true).0.len(), 1);
+    assert!(!answer(&head, "ACCEPTED-RISK", CITES, Some(root_of(&base))).unwrap());
+    assert!(hollowed(&head, &base, true).0.is_empty(), "the answer clears the drop");
+    set_rooms_facts(&head, vec![rooms_rule()]);
+    let (fh, code) = hollowed(&head, &base, true);
+    assert_eq!((fh.len(), code), (1, 1), "a further drop reopens it: {fh:?}");
+    assert_eq!(hollowed(&head, &base, false).0[0].0, "Warn");
+    // answering again for the new fact set clears it again
+    answer(&head, "DEFENDED", "the Booking dependency was dropped as well because Rooms never calls it", Some(root_of(&base))).unwrap();
+    assert!(hollowed(&head, &base, true).0.is_empty());
+}
+
+#[test]
+fn erosion_answers_are_refused_at_write_time_when_short_or_for_the_wrong_component() {
+    let (base, head) = pair("e-write");
+    set_rooms_facts(&head, vec![rooms_rule()]);
+    let e = answer(&head, "DEFENDED", "ok", None).unwrap_err();
+    assert!(e.contains("40"), "{e}");
+    assert!(!head.root.join(".sigil/answers/Rooms.jsonl").exists());
+    // a declared component only
+    let r = sigil::brief::record_answer(&head.root, "Nope", "erosion:Nope", "DEFENDED", CITES, tty());
+    assert!(r.is_err() && !head.root.join(".sigil/answers/Nope.jsonl").exists());
+    let r = sigil::brief::record_answer(&head.root, "Rooms", "erosion:Booking", "DEFENDED", CITES, tty());
+    assert!(r.is_err(), "the id names the component it answers for");
+    // the agent origin stays rejected
+    let (code, _, err) = head.run(&["answer", "Rooms", EROSION, "--kind", "DEFENDED", "--text", CITES, "--base", root_of(&base)]);
+    assert_eq!(code, 2);
+    assert!(err.contains("AgentOriginRejected"), "{err}");
+    // a hand-written short row is STAMPED under the gate (stays open) but not locally
+    answer(&head, "DEFENDED", CITES, None).unwrap();
+    let row = |text: &str| {
+        let mut v: Value = serde_json::from_str(head.read(".sigil/answers/Rooms.jsonl").lines().next().unwrap()).unwrap();
+        v["answer"] = json!(text);
+        head.write(".sigil/answers/Rooms.jsonl", &(v.to_string() + "\n"));
+    };
+    row("ok");
+    assert_eq!(hollowed(&head, &base, true).0.len(), 1, "a short hand-written row is STAMPED under the gate");
+    assert!(hollowed(&head, &base, false).0.is_empty(), "locally an answer clears it");
+}
+
+#[test]
+fn delete_one_add_one_and_exposes_claim_loss_raise_no_erosion() {
+    let (base, head) = pair("e-equal");
+    // swap one fact for another: same count
+    set_rooms_facts(
+        &head,
+        vec![rooms_rule(), dep_fact("Calendar"), json!({"Forbids": {"subject": "Rooms", "target": {"Comp": "Booking"}, "declared_in": "Rooms"}})],
+    );
+    let (fh, _) = hollowed(&head, &base, true);
+    assert!(fh.iter().all(|d| !d.2.contains(EROSION)), "{fh:?}");
+    // Exposes and Claim are not in the fact set
+    let (b2, h2) = (self::base("e-xc-b"), self::base("e-xc-h"));
+    let full = vec![rooms_rule(), json!({"Exposes": {"tag": "rooms rule"}}), json!({"Claim": {"tag": "rooms rule"}})];
+    set_rooms_facts(&b2, full);
+    set_rooms_facts(&h2, vec![rooms_rule()]);
+    let (fh, code) = hollowed(&h2, &b2, true);
+    assert_eq!((fh.len(), code), (0, 0), "{fh:?}");
+}
+
+#[test]
+fn fixed_refuted_agent_origin_and_non_tty_answers_do_not_clear_erosion() {
+    let (base, head) = pair("e-kinds");
+    set_rooms_facts(&head, vec![rooms_rule()]);
+    for kind in ["FIXED", "REFUTED"] {
+        answer(&head, kind, CITES, Some(root_of(&base))).unwrap();
+        assert_eq!(hollowed(&head, &base, true).0.len(), 1, "{kind} never clears");
+        assert_eq!(hollowed(&head, &base, false).0.len(), 1, "{kind} never clears locally either");
+    }
+    answer(&head, "DEFENDED", CITES, Some(root_of(&base))).unwrap();
+    assert!(hollowed(&head, &base, true).0.is_empty());
+    for by in ["agent:claude", "alice", "tty"] {
+        let mut v: Value = serde_json::from_str(head.read(".sigil/answers/Rooms.jsonl").lines().next().unwrap()).unwrap();
+        v["by"] = json!(by);
+        head.write(".sigil/answers/Rooms.jsonl", &(v.to_string() + "\n"));
+        assert_eq!(hollowed(&head, &base, true).0.len(), 1, "by `{by}` does not clear");
+        assert_eq!(hollowed(&head, &base, false).0.len(), 1, "by `{by}` does not clear locally");
+    }
+}
+
+#[test]
+fn a_stamped_erosion_answer_clears_locally_but_not_under_gate() {
+    let (base, head) = pair("e-stamped");
+    set_rooms_facts(&head, vec![rooms_rule()]);
+    assert!(answer(&head, "DEFENDED", CITES_NONE, Some(root_of(&base))).unwrap(), "40+ chars citing no dropped identifier is STAMPED");
+    assert_eq!(hollowed(&head, &base, true).0.len(), 1, "STAMPED does not clear the gate");
+    assert!(hollowed(&head, &base, false).0.is_empty(), "the same text clears locally");
+    // citing a dropped identifier un-stamps it
+    assert!(!answer(&head, "DEFENDED", CITES, Some(root_of(&base))).unwrap());
+    assert!(hollowed(&head, &base, true).0.is_empty());
+}
+
+#[test]
+fn a_component_with_an_ir_stale_facet_reports_that_and_no_erosion() {
+    let (base, head) = pair("e-stale");
+    head.replace("app.sigil", "Rooms keeps one *rooms rule*.", "Rooms keeps one *rooms rule*, restated.");
+    let c = head.check(&["--design-only", "--gate", "--base", root_of(&base)]);
+    assert!(!c.of("IrStale").is_empty(), "{:?}", c.all());
+    assert!(c.of("FactsHollowed").is_empty(), "{:?}", c.all());
+}
+
+#[test]
+fn a_lone_same_key_downgrade_is_one_err_in_every_mode_and_no_answer_clears_it() {
+    let (base, head) = pair("e-samekey");
+    tamper(&head, "Rooms", "r_rooms", &|v| {
+        v["facts"] = json!([]);
+        v["unformalized"] = json!("background_prose");
+    });
+    for gate in [true, false] {
+        let (fh, code) = hollowed(&head, &base, gate);
+        assert_eq!((fh.len(), fh[0].0.as_str(), code), (1, "Err", 1), "gate={gate}: {fh:?}");
+        assert!(fh[0].2.contains("downgraded"), "{fh:?}");
+    }
+    answer(&head, "DEFENDED", "the r_rooms rule and both dependencies were downgraded on purpose here", Some(root_of(&base))).unwrap();
+    for gate in [true, false] {
+        let (fh, code) = hollowed(&head, &base, gate);
+        assert_eq!((fh.len(), code), (1, 1), "no answer waives a same-key downgrade (gate={gate}): {fh:?}");
+    }
+}

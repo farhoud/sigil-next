@@ -3,16 +3,19 @@
 //!
 //! A challenge is keyed by `(comp, id)`. Its `code_fp` is the fingerprint an answer must carry to count, so any
 //! change to the challenged code or fact set reopens it. `blocking` means `ChallengeOpen` is `Err` under `--gate`.
-//! New kinds (erosion, `erosion:<Comp>`) add a [`ChallengeKind`] variant and a producer arm in [`produce`]; they
-//! carry no `file`.
-use crate::kernel::{live_rows, resolve_symbol, World};
-use crate::store::{Binding, Fact};
-use std::collections::BTreeSet;
+//! Erosion (`erosion:<Comp>`, KTD11) is a [`ChallengeKind`] with no `file`: it opens when a component's own validated
+//! live facts (all but `Exposes` and `Claim`) number fewer than its rows in `--base`, and its `code_fp` is the
+//! fingerprint of that current fact set.
+use crate::kernel::{live_rows, resolve_symbol, BaseRows, World};
+use crate::store::{fact_idents, Binding, Fact};
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChallengeKind {
     /// A `catch` clause that never rethrows (id `seed:catch-swallow:<file>::<enclosing def | <module>>`).
     CatchSwallow,
+    /// A component holds fewer relational and rule facts than in `--base` (id `erosion:<Comp>`).
+    Erosion,
 }
 
 #[derive(Clone, Debug)]
@@ -74,8 +77,62 @@ pub fn rule_bound(w: &World, cx: &RuleContext) -> BTreeSet<(String, String)> {
         .collect()
 }
 
-/// Every challenge of the workspace, sorted by id within a component.
+/// A component's erosion fact set, keyed by the serialized fact so iteration order is the hashing order.
+pub type FactSet = BTreeMap<String, Fact>;
+
+fn fact_set<'a>(facts: impl Iterator<Item = &'a Fact>) -> FactSet {
+    facts.filter(|f| f.erodes()).map(|f| (serde_json::to_string(f).unwrap_or_default(), f.clone())).collect()
+}
+
+/// The erosion fact set of `comp` now: its own validated live rows only.
+pub fn current_facts(w: &World, comp: &str) -> FactSet {
+    fact_set(live_rows(w).into_iter().filter(|(f, _)| f.comp == comp).flat_map(|(_, r)| r.facts.iter()))
+}
+
+/// The erosion fact set of `comp` in the base rows (every stored row of its IR file).
+pub fn base_facts(base: &BaseRows, comp: &str) -> FactSet {
+    fact_set(base.iter().filter(|((c, _), _)| c == comp).flat_map(|(_, r)| r.facts.iter()))
+}
+
+/// `code_fp` of an erosion challenge: first 8 hex of the hash of the sorted serialized facts.
+pub fn fact_fp(set: &FactSet) -> String {
+    let all: Vec<&str> = set.keys().map(String::as_str).collect();
+    crate::sha_hex(&[&all.join("\n")])[..8].to_string()
+}
+
+/// Identifiers (rule ids, tags, target and component names) of the facts present in `base` and absent from `cur`.
+pub fn dropped_idents(base: &FactSet, cur: &FactSet) -> BTreeSet<String> {
+    base.iter().filter(|(k, _)| !cur.contains_key(*k)).flat_map(|(_, f)| fact_idents(f)).collect()
+}
+
+/// Every challenge of the workspace that needs no `--base`.
 pub fn produce(w: &World) -> Vec<Challenge> {
+    produce_with(w, &BaseRows::new(), &BTreeSet::new())
+}
+
+/// Every challenge of the workspace. `base` feeds the erosion challenges; components in `skip` (ingest errors that
+/// already block) raise none.
+pub fn produce_with(w: &World, base: &BaseRows, skip: &BTreeSet<String>) -> Vec<Challenge> {
+    let mut v = produce_seeds(w);
+    for c in w.design.comps().filter(|c| !skip.contains(&c.name)) {
+        let (old, cur) = (base_facts(base, &c.name), current_facts(w, &c.name));
+        if cur.len() < old.len() {
+            v.push(Challenge {
+                id: format!("erosion:{}", c.name),
+                comp: c.name.clone(),
+                kind: ChallengeKind::Erosion,
+                code_fp: fact_fp(&cur),
+                idents: dropped_idents(&old, &cur),
+                blocking: true,
+                file: None,
+                line: 0,
+            });
+        }
+    }
+    v
+}
+
+fn produce_seeds(w: &World) -> Vec<Challenge> {
     let bound = rule_bound(w, &rule_context(w));
     let mut v = vec![];
     for (f, c) in &w.file_comp {

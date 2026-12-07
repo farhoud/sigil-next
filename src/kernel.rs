@@ -1,6 +1,6 @@
 //! Plain deterministic verification kernel (OLOG.md v0.3): 6 objects, 9 relations, Belnap polarity.
 //! Objects: Comp/Tag/Rule = strings, Sym = `file::name`, Target = `store::Target`, Test = `file::title`.
-use crate::challenge::{self, Challenge};
+use crate::challenge::{self, Challenge, ChallengeKind};
 use crate::config::{self, glob, Config, Strict};
 use crate::design::{Design, Facet};
 use crate::store::{self, Answer, Binding, Fact, IrRow, Proof, Prot, RatchetEntry, RowError, StateErr, Store, Target};
@@ -325,7 +325,7 @@ pub fn stamped(text: &str, idents: &BTreeSet<String>) -> bool {
 }
 
 pub fn check(w: &World, o: &Opts) -> Report {
-    let mut r = Report { challenges: challenge::produce(w), ..Default::default() };
+    let mut r = Report::default();
     let st = Store::new(&w.root);
     let esc = |d: Sev, e: Sev| if o.strict || o.gate { e } else { d };
     let comps: BTreeSet<String> = w.design.comps().map(|c| c.name.clone()).collect();
@@ -336,19 +336,25 @@ pub fn check(w: &World, o: &Opts) -> Report {
     // ---- Law 5: prose-to-IR coherence + anti-hollowing; only validated rows feed the relations.
     let base_rows = o.base.as_deref().map(|b| base_ir(w, b)).unwrap_or_default();
     let mut facts: Vec<(String, Fact)> = vec![];
+    // Components whose ingest already fails (`IrStale`, `MalformedStateRow` on their IR, a same-key downgrade): erosion defers to them.
+    let mut blocked: BTreeSet<String> =
+        w.state_errs.iter().filter_map(|e| e.at.strip_prefix("ir/")?.split_once(".jsonl").map(|(c, _)| c.to_string())).collect();
     for f in w.design.compiled_facets() {
         let key = f.key();
         let Some((_, row)) = w.ir.iter().find(|(c, row)| *c == f.comp && row.key == key) else {
             r.diags.push(Diag::new("IrStale", Sev::Err, format!("{}:{key}", f.comp), "facet has no compiled IR row (run `sigil sync`)"));
+            blocked.insert(f.comp.clone());
             continue;
         };
         if !store::is_sha16(&row.sha) {
             let at = format!("ir/{}.jsonl:{}", f.comp, st.ir_line(&f.comp, &key).unwrap_or(0));
             r.diags.push(Diag::new("MalformedStateRow", Sev::Err, at, format!("{key}: sha `{}` is not 16 lowercase hex digits", row.sha)));
+            blocked.insert(f.comp.clone());
             continue;
         }
         if row.sha[..8] != f.sha()[..8] {
             r.diags.push(Diag::new("IrStale", Sev::Err, format!("{}:{key}", f.comp), "row sha does not match facet content"));
+            blocked.insert(f.comp.clone());
             continue;
         }
         match store::validate_row(row, f, &comps, &w.design.facet_evidence(f)) {
@@ -364,17 +370,15 @@ pub fn check(w: &World, o: &Opts) -> Report {
             Err(RowError::Malformed(why)) => {
                 let at = format!("ir/{}.jsonl:{}", f.comp, st.ir_line(&f.comp, &key).unwrap_or(0));
                 r.diags.push(Diag::new("MalformedStateRow", Sev::Err, at, format!("{key}: {why}")));
+                blocked.insert(f.comp.clone());
                 continue;
             }
         }
         if let Some(b) = base_rows.get(&(f.comp.clone(), key.clone())) {
             if !b.facts.is_empty() && row.facts.is_empty() {
-                r.diags.push(Diag::new(
-                    "FactsHollowed",
-                    if o.gate { Sev::Err } else { Sev::Warn },
-                    format!("{}:{key}", f.comp),
-                    "formalized facet downgraded to `unformalized` vs base",
-                ));
+                // KTD12: a same-key downgrade is Err in every mode and no answer waives it.
+                r.diags.push(Diag::new("FactsHollowed", Sev::Err, format!("{}:{key}", f.comp), "formalized facet downgraded to `unformalized` vs base"));
+                blocked.insert(f.comp.clone());
             }
         }
         for fact in &row.facts {
@@ -383,6 +387,27 @@ pub fn check(w: &World, o: &Opts) -> Report {
             } else {
                 facts.push((f.comp.clone(), fact.clone()));
             }
+        }
+    }
+
+    // ---- Erosion (KTD11): a component below its base fact count, cleared only by a TTY answer to `erosion:<Comp>`.
+    r.challenges = challenge::produce_with(w, &base_rows, &blocked);
+    for c in r.challenges.iter().filter(|c| c.kind == ChallengeKind::Erosion) {
+        let cleared = w.answers.iter().any(|a| {
+            a.comp == c.comp
+                && a.challenge == c.id
+                && a.code_fp == c.code_fp
+                && matches!(a.kind.as_str(), "DEFENDED" | "ACCEPTED-RISK")
+                && a.by.starts_with("tty:")
+                && !(o.gate && stamped(&a.answer, &c.idents))
+        });
+        if !cleared {
+            let (old, cur) = (challenge::base_facts(&base_rows, &c.comp).len(), challenge::current_facts(w, &c.comp).len());
+            let msg = format!(
+                "component `{}` holds {cur} relational/rule facts against {old} in base; answer `{}` with `sigil answer {} {} --kind DEFENDED --text <why>`",
+                c.comp, c.id, c.comp, c.id
+            );
+            r.diags.push(Diag::new("FactsHollowed", if o.gate { Sev::Err } else { Sev::Warn }, format!("{}:erosion", c.comp), msg));
         }
     }
 
@@ -721,7 +746,7 @@ pub fn check(w: &World, o: &Opts) -> Report {
 
     // Challenges: only a blocking one (rule-bound seed) is `Err` under `--gate`; the rest are Info.
     let mut open = vec![];
-    for c in &r.challenges {
+    for c in r.challenges.iter().filter(|c| c.kind != ChallengeKind::Erosion) {
         let ans = w.answers.iter().find(|a| a.comp == c.comp && a.challenge == c.id && a.code_fp == c.code_fp);
         let cleared = ans.map(|a| a.kind != "REFUTED" && !(o.gate && stamped(&a.answer, &c.idents))).unwrap_or(false);
         if !cleared {
@@ -909,7 +934,10 @@ pub fn rule_fp(w: &World, c: &str, id: &str) -> String {
     sha_hex(&[&hs.join(",")])[..8].to_string()
 }
 
-fn base_ir(w: &World, base: &str) -> BTreeMap<(String, String), IrRow> {
+/// Stored rows of `--base` (a directory or a git ref) by `(comp, key)`, for the components of the current design.
+pub type BaseRows = BTreeMap<(String, String), IrRow>;
+
+pub fn base_ir(w: &World, base: &str) -> BaseRows {
     let mut m = BTreeMap::new();
     for c in w.design.comps() {
         let text = if Path::new(base).is_dir() {

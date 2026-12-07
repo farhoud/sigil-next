@@ -1,6 +1,6 @@
 //! `sigil brief` (Risk-First, zero composite scores) and `sigil answer` (TTY-gated human ownership ledger).
 use crate::challenge;
-use crate::kernel::{check, rule_fp, stamped, Opts, World};
+use crate::kernel::{base_ir, check, rule_fp, stamped, Opts, World};
 use crate::store::{read_jsonl, write_jsonl, Answer, Binding, Fact, IrRow, Store};
 use crate::ts;
 use std::collections::{BTreeMap, BTreeSet};
@@ -176,6 +176,20 @@ pub const KINDS: [&str; 4] = crate::store::ANSWER_KINDS;
 
 /// Append a typed human answer. Returns the stored row and whether it is flagged `STAMPED`.
 pub fn record_answer(root: &Path, comp: &str, challenge: &str, kind: &str, text: &str, origin: Origin) -> Result<(Answer, bool), String> {
+    record_answer_with_base(root, comp, challenge, kind, text, origin, None)
+}
+
+/// `record_answer` with an optional `--base` (directory or git ref): an `erosion:<Comp>` answer is then also checked for
+/// citing a dropped identifier, so `STAMPED` is reported at write time. Without a base that check cannot run (reports false).
+pub fn record_answer_with_base(
+    root: &Path,
+    comp: &str,
+    challenge: &str,
+    kind: &str,
+    text: &str,
+    origin: Origin,
+    base: Option<&str>,
+) -> Result<(Answer, bool), String> {
     let Origin::Tty(user) = origin else {
         return Err("AgentOriginRejected: `sigil answer` requires a real TTY; agent-origin answers never clear ChallengeOpen".into());
     };
@@ -183,6 +197,29 @@ pub fn record_answer(root: &Path, comp: &str, challenge: &str, kind: &str, text:
         return Err(format!("kind must be one of {KINDS:?}"));
     }
     let w = World::load(root)?;
+    if let Some(c) = challenge.strip_prefix("erosion:") {
+        if c != comp || w.design.comp(comp).is_none() {
+            return Err(format!("`{challenge}` is not an erosion challenge of a declared component `{comp}`"));
+        }
+        if text.trim().chars().count() < 40 {
+            return Err(format!(
+                "erosion answers need at least 40 characters naming the dropped facts and why dropping them is safe (got {})",
+                text.trim().chars().count()
+            ));
+        }
+        let cur = challenge::current_facts(&w, comp);
+        let st = base.is_some_and(|b| stamped(text, &challenge::dropped_idents(&challenge::base_facts(&base_ir(&w, b), comp), &cur)));
+        let a = Answer {
+            comp: comp.into(),
+            challenge: challenge.into(),
+            code_fp: challenge::fact_fp(&cur),
+            kind: kind.into(),
+            by: format!("tty:{user}"),
+            answer: text.into(),
+            rule: None,
+        };
+        return store_answer(root, a).map(|a| (a, st));
+    }
     let sd = challenge::find(&w, comp, challenge);
     let (code_fp, rule, idents) = match (&sd, challenge.strip_prefix("rule:")) {
         (Some(s), _) => (s.code_fp.clone(), None, s.idents.clone()),
@@ -190,10 +227,15 @@ pub fn record_answer(root: &Path, comp: &str, challenge: &str, kind: &str, text:
         _ => return Err(format!("unknown challenge `{challenge}`")),
     };
     let a = Answer { comp: comp.into(), challenge: challenge.into(), code_fp, kind: kind.into(), by: format!("tty:{user}"), answer: text.into(), rule };
-    let p = Store::new(root).path("answers", comp);
+    let st = stamped(text, &idents);
+    store_answer(root, a).map(|a| (a, st))
+}
+
+/// Replace the component's answer to the same challenge, keeping the rest of its ledger.
+fn store_answer(root: &Path, a: Answer) -> Result<Answer, String> {
+    let p = Store::new(root).path("answers", &a.comp);
     let mut rows: Vec<Answer> = read_jsonl::<Answer>(&p).0.into_iter().filter(|r| r.challenge != a.challenge).collect();
     rows.push(a.clone());
     write_jsonl(&p, &rows).map_err(|e| e.to_string())?;
-    let st = stamped(text, &idents);
-    Ok((a, st))
+    Ok(a)
 }

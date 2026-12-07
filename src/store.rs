@@ -39,6 +39,11 @@ pub enum Fact {
 }
 
 impl Fact {
+    /// In the erosion fact set (KTD11): every fact except `Exposes` and `Claim`.
+    pub fn erodes(&self) -> bool {
+        !matches!(self, Fact::Exposes { .. } | Fact::Claim { .. })
+    }
+
     /// Facts that carry dependency/boundary structure (what the name-mention gate wants to see).
     pub fn structural(&self) -> bool {
         !matches!(self, Fact::Exposes { .. } | Fact::Claim { .. } | Fact::Rule { .. })
@@ -412,6 +417,25 @@ pub fn word_in(w: &str, s: &str) -> bool {
         let a = s[i + w.len()..].chars().next();
         !b.map(|c| c.is_alphanumeric() || c == '_').unwrap_or(false) && !a.map(|c| c.is_alphanumeric() || c == '_').unwrap_or(false)
     })
+}
+
+/// Identifiers an erosion answer may cite for a fact: its rule id and tags, target names and component names.
+pub fn fact_idents(f: &Fact) -> Vec<String> {
+    fn tg(t: &Target) -> Vec<String> {
+        match t {
+            Target::Comp(_) => vec![],
+            Target::Path(s) | Target::Pkg(s) => vec![s.clone()],
+            Target::Tag { tag, .. } => vec![tag.clone()],
+        }
+    }
+    let mut v: Vec<String> = fact_refs(f).into_iter().map(String::from).collect();
+    match f {
+        Fact::Rule { id, tag, .. } => v.extend([id.clone(), tag.clone()]),
+        Fact::Forbids { target, .. } | Fact::Allows { target, .. } | Fact::Depends { target, .. } | Fact::Imports { target, .. } => v.extend(tg(target)),
+        Fact::OnlyImporter { of: Prot::Tag { tag, .. }, .. } => v.push(tag.clone()),
+        _ => {}
+    }
+    v
 }
 
 pub fn fact_refs(f: &Fact) -> Vec<&str> {

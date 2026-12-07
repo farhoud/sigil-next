@@ -355,7 +355,7 @@ fn test_anti_gaming_hollowing_and_answers() {
     assert_eq!(c.of("FactsHollowed")[0].0, "Err");
     assert_eq!(c.code, 1);
     let soft = head.check(&["--design-only", "--base", b]);
-    assert_eq!((soft.of("FactsHollowed")[0].0.as_str(), soft.code), ("Warn", 0));
+    assert_eq!((soft.of("FactsHollowed")[0].0.as_str(), soft.code), ("Err", 1), "a same-key downgrade is Err in every mode (KTD12)");
     let (_, brief, _) = head.run(&["brief", "--base", b, "--component", "Booking"]);
     println!("--- sigil brief (Booking, diff vs base) ---\n{brief}");
     assert!(

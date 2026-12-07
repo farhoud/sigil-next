@@ -105,7 +105,7 @@ fn main() {
         "answer" => {
             let p = a.pos();
             let (Some(c), Some(ch), Some(k)) = (p.first(), p.get(1), a.val("--kind")) else {
-                die("usage: sigil answer <Comp> <challenge> --kind DEFENDED|FIXED|ACCEPTED-RISK|REFUTED [--text ..]")
+                die("usage: sigil answer <Comp> <challenge> --kind DEFENDED|FIXED|ACCEPTED-RISK|REFUTED [--text ..] [--base <dir-or-ref>]")
             };
             let tty = std::io::stdin().is_terminal();
             let origin = if tty { brief::Origin::Tty(std::env::var("USER").unwrap_or("human".into())) } else { brief::Origin::Agent };
@@ -116,7 +116,7 @@ fn main() {
                 }
                 l.trim().to_string()
             });
-            match brief::record_answer(&root, c, ch, &k, &text, origin) {
+            match brief::record_answer_with_base(&root, c, ch, &k, &text, origin, a.val("--base").as_deref()) {
                 Ok((_, stamped)) => {
                     println!("recorded{}", if stamped { " (flagged STAMPED: <40 chars or cites no identifier of the challenged code)" } else { "" })
                 }
