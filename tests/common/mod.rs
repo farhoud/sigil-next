@@ -5,6 +5,11 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+/// Golden IR facts for `(component, contract, prose)`; `None` falls back to the laundering default.
+pub type Golden = dyn Fn(&str, &str, &str) -> Option<Value>;
+/// Bind choice for `(component, tag, candidates)`.
+pub type Bind = dyn Fn(&str, &str, &[&str]) -> Option<String>;
+
 pub struct Ws {
     pub root: PathBuf,
 }
@@ -68,7 +73,7 @@ impl Ws {
         self.write(".sigil/config.json", &serde_json::to_string_pretty(&v).unwrap());
     }
     /// Run `sync --pack` / `--apply` rounds until every facet is compiled. Returns (rounds, fallbacks).
-    pub fn compile(&self, golden: &dyn Fn(&str, &str, &str) -> Option<Value>, bind: &dyn Fn(&str, &str, &[&str]) -> Option<String>) -> Stats {
+    pub fn compile(&self, golden: &Golden, bind: &Bind) -> Stats {
         let mut st = Stats::default();
         for _ in 0..300 {
             let (_, pack, _) = self.run(&["sync", "--pack"]);

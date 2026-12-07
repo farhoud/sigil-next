@@ -153,6 +153,10 @@ impl Uf {
 }
 
 pub type Graph = BTreeMap<String, BTreeSet<String>>;
+/// `(importer, owner, tag-or-empty)` to `(declared_in, observed paths)` for aggregated visibility breaches.
+type VisMap = BTreeMap<(String, String, String), (Vec<String>, BTreeSet<String>)>;
+/// A name set per key (file or class): exports and definitions in `symbols`.
+type NameSets = BTreeMap<String, BTreeSet<String>>;
 
 fn bfs_path(g: &Graph, from: &str, to: &str) -> Option<Vec<String>> {
     let (mut prev, mut q) = (BTreeMap::<String, String>::new(), VecDeque::from([from.to_string()]));
@@ -492,7 +496,7 @@ pub fn check(w: &World, o: &Opts) -> Report {
             r.diags.push(Diag::new("ClosedWorldViolation", esc(Sev::Warn, Sev::Err), a.clone(), format!("{a} -> {b} is outside its allowed set")));
         }
     }
-    let mut vis: BTreeMap<(String, String, String), (Vec<String>, BTreeSet<String>)> = BTreeMap::new();
+    let mut vis: VisMap = BTreeMap::new();
     for (of, allowed, by) in &only {
         for (c, x, t) in &imports {
             let hit = match of {
@@ -819,8 +823,7 @@ pub struct Symbols {
 
 /// Law 1: intra-component alias quotient (union-find) — merges only when `comp(a) == comp(b)`.
 pub fn symbols(w: &World) -> Symbols {
-    let (mut uf, mut exports, mut defines): (Uf, BTreeMap<String, BTreeSet<String>>, BTreeMap<String, BTreeSet<String>>) =
-        (Uf::default(), BTreeMap::new(), BTreeMap::new());
+    let (mut uf, mut exports, mut defines): (Uf, NameSets, NameSets) = (Uf::default(), BTreeMap::new(), BTreeMap::new());
     fn names_of(w: &World, f: &str, seen: &mut BTreeSet<String>) -> BTreeSet<String> {
         let mut n = BTreeSet::new();
         if !seen.insert(f.to_string()) {
