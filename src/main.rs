@@ -1,4 +1,4 @@
-use sigil::{brief, kernel, map, sync, Sev};
+use sigil::{brief, fmt, kernel, map, sync, Sev};
 use std::io::{IsTerminal, Read};
 use std::path::PathBuf;
 use std::process::exit;
@@ -13,7 +13,7 @@ impl Args {
     }
     /// Positional args: everything that is neither a `--flag` nor the value of a value-taking flag.
     fn pos(&self) -> Vec<String> {
-        const WITH_VAL: [&str; 8] = ["--root", "--base", "--scope", "--component", "--kind", "--text", "--apply", "--files"];
+        const WITH_VAL: [&str; 9] = ["--root", "--base", "--scope", "--component", "--kind", "--text", "--apply", "--files", "--format"];
         let mut out = vec![];
         let mut skip = false;
         for a in &self.0 {
@@ -36,7 +36,7 @@ fn die(m: &str) -> ! {
 
 fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
-    let Some(cmd) = argv.first().cloned() else { die("usage: sigil <map|ratchet|check|sync|answer|brief> ...") };
+    let Some(cmd) = argv.first().cloned() else { die("usage: sigil <map|ratchet|check|sync|answer|brief|fmt> ...") };
     let a = Args(argv[1..].to_vec());
     let root = PathBuf::from(a.val("--root").unwrap_or_else(|| ".".into()));
     match cmd.as_str() {
@@ -133,6 +133,29 @@ fn main() {
             let w = kernel::World::load(&root).unwrap_or_else(|e| die(&e));
             let files = a.val("--files").map(|f| f.split(',').map(String::from).collect()).unwrap_or_default();
             print!("{}", brief::brief(&w, &brief::BriefOpts { comp: a.val("--component"), files, base: a.val("--base") }));
+        }
+        "fmt" => {
+            let json = match a.val("--format").as_deref() {
+                None | Some("text") => false,
+                Some("json") => true,
+                Some(other) => die(&format!("--format must be text or json, not `{other}`")),
+            };
+            let cwd = std::env::current_dir().unwrap_or_else(|e| die(&e.to_string()));
+            match fmt::run(&root, &cwd, &a.pos(), a.flag("--check")) {
+                Ok(r) => {
+                    if json {
+                        println!("{}", r.json());
+                    } else {
+                        print!("{}", r.text());
+                    }
+                    exit(r.exit_code());
+                }
+                Err(fmt::FmtError::Usage(m)) => die(&m),
+                Err(fmt::FmtError::Runtime(m)) => {
+                    eprintln!("error: {m}");
+                    exit(1)
+                }
+            }
         }
         _ => die("unknown command"),
     }

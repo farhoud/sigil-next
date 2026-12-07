@@ -2,6 +2,7 @@
 pub mod brief;
 pub mod config;
 pub mod design;
+pub mod fmt;
 pub mod kernel;
 pub mod map;
 pub mod store;
