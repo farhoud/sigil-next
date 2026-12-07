@@ -63,10 +63,13 @@ fn line_of(source: Option<&SourceText>, offset: usize) -> usize {
     source.lines.iter().find(|l| offset >= l.start && offset < l.end.max(l.start + 1)).or_else(|| source.lines.last()).map(|l| l.number).expect("line found")
 }
 
+/// (code, file, start, end) of an error diagnostic.
+type ErrorKey = (String, String, Option<usize>, Option<usize>);
+
 struct V2 {
     refs: Vec<Ref>,
     /// (code, file, start, end) of every error-severity diagnostic.
-    errors: BTreeSet<(String, String, Option<usize>, Option<usize>)>,
+    errors: BTreeSet<ErrorKey>,
 }
 
 fn v2_extract() -> V2 {
@@ -115,7 +118,7 @@ fn read_json(rel: &str) -> Value {
     serde_json::from_str(&text).unwrap_or_else(|e| panic!("{rel}: {e}"))
 }
 
-fn baseline() -> (Vec<Ref>, BTreeSet<(String, String, Option<usize>, Option<usize>)>) {
+fn baseline() -> (Vec<Ref>, BTreeSet<ErrorKey>) {
     let b = read_json(BASELINE);
     let s = |v: &Value, k: &str| v[k].as_str().unwrap_or_default().to_owned();
     let n = |v: &Value, k: &str| v[k].as_u64().expect(k) as usize;
