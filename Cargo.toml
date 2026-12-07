@@ -20,7 +20,6 @@ path = "src/main.rs"
 [dependencies]
 sigil-core = { path = "crates/sigil-core" }
 globset = "0.4"
-regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.10"

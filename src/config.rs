@@ -1,7 +1,8 @@
-//! `.sigil/config.json`: upstream Sigil 0.9.0 keys + `tools.sigil` (sibling `tools.sigilc` is ignored).
+//! `.sigil/config.json` read through `sigil-core`, plus the `tools.sigil` component scopes (sibling `tools.sigilc` is ignored).
 use crate::Diag;
 use globset::{Glob, GlobBuilder};
 use serde_json::Value;
+use sigil_core::language::{config::read_config_bytes, workspace::CONFIG_PATH};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -37,47 +38,35 @@ fn strs(v: Option<&Value>) -> Vec<String> {
 }
 
 impl Config {
+    /// Parse `.sigil/config.json` through core; only `tools.sigil.components` is interpreted here (`tools.sigilc` and any other tool
+    /// stay untouched in core's tools map).
     pub fn load(root: &Path) -> Result<Config, String> {
-        let text = std::fs::read_to_string(root.join(".sigil/config.json")).map_err(|e| format!("config: {e}"))?;
-        let v: Value = serde_json::from_str(&text).map_err(|e| format!("config: {e}"))?;
-        let o = v.as_object().ok_or("config: not an object")?;
-        for k in o.keys() {
-            if !["sigilVersion", "workspace", "files", "tools"].contains(&k.as_str()) {
-                return Err(format!("config: unknown key `{k}` (upstream rejects unknown keys)"));
-            }
-        }
-        let name = o.get("workspace").and_then(|w| w.get("name")).and_then(|n| n.as_str()).ok_or("config: workspace.name required")?;
-        let include = strs(o.get("files").and_then(|f| f.get("include")));
-        if include.is_empty() || o.get("sigilVersion").is_none() {
-            return Err("config: sigilVersion and non-empty files.include required".into());
-        }
+        let bytes = std::fs::read(root.join(CONFIG_PATH)).map_err(|e| format!("config: {e}"))?;
+        let read = read_config_bytes(CONFIG_PATH, &bytes);
+        let Some(cfg) = read.config else {
+            let msgs: Vec<String> = read.diagnostics.iter().map(|d| d.message.clone()).collect();
+            return Err(format!("config: {}", msgs.join("; ")));
+        };
         let mut comps = BTreeMap::new();
-        if let Some(tools) = o.get("tools") {
-            let t = tools.as_object().ok_or("config: tools must be an object")?;
-            if t.values().any(|x| !x.is_object()) {
-                return Err("config: each tools value must be an object".into());
-            }
-            // Only `tools.sigil` is interpreted; `tools.sigilc` (and any other tool) is preserved untouched.
-            if let Some(cs) = t.get("sigil").and_then(|s| s.get("components")).and_then(|c| c.as_object()) {
-                for (k, c) in cs {
-                    let strict = match c.get("strict") {
-                        Some(Value::Bool(true)) => Strict::On,
-                        Some(Value::String(s)) if s == "ratchet" => Strict::Ratchet,
-                        _ => Strict::Off,
-                    };
-                    comps.insert(
-                        k.clone(),
-                        CompCfg {
-                            scope: strs(c.get("scope")),
-                            exclude: strs(c.get("exclude")),
-                            boundary_exports: c.get("exports").and_then(|e| e.as_str()) == Some("boundary"),
-                            strict,
-                        },
-                    );
-                }
+        if let Some(cs) = cfg.tools.get("sigil").and_then(|s| s.get("components")).and_then(|c| c.as_object()) {
+            for (k, c) in cs {
+                let strict = match c.get("strict") {
+                    Some(Value::Bool(true)) => Strict::On,
+                    Some(Value::String(s)) if s == "ratchet" => Strict::Ratchet,
+                    _ => Strict::Off,
+                };
+                comps.insert(
+                    k.clone(),
+                    CompCfg {
+                        scope: strs(c.get("scope")),
+                        exclude: strs(c.get("exclude")),
+                        boundary_exports: c.get("exports").and_then(|e| e.as_str()) == Some("boundary"),
+                        strict,
+                    },
+                );
             }
         }
-        Ok(Config { name: name.into(), include, exclude: strs(o.get("files").and_then(|f| f.get("exclude"))), comps })
+        Ok(Config { name: cfg.workspace_name, include: cfg.include, exclude: cfg.exclude, comps })
     }
 
     /// Which managed component owns `path`? Ranking per DESIGN §3: `(literal_prefix_segments DESC,
@@ -130,8 +119,4 @@ pub fn walk(root: &Path) -> Vec<String> {
     rec(root, root, &mut v);
     v.sort();
     v
-}
-
-pub fn included(cfg: &Config, files: &[String]) -> Vec<String> {
-    files.iter().filter(|f| cfg.include.iter().any(|i| glob(i).is_match(f)) && !cfg.exclude.iter().any(|e| glob(e).is_match(f))).cloned().collect()
 }

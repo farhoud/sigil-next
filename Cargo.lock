@@ -270,7 +270,6 @@ name = "sigil"
 version = "0.1.0-dev"
 dependencies = [
  "globset",
- "regex",
  "serde",
  "serde_json",
  "sha2",
