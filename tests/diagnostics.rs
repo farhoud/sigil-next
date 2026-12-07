@@ -1,4 +1,5 @@
-//! One triggering test per diagnostic (R16). U1 covers `MalformedStateRow` and `IrStale`; U2 covers `FabricatedTarget`.
+//! One triggering test per diagnostic (R16). U1 covers `MalformedStateRow` and `IrStale`; U2 covers `FabricatedTarget`;
+//! U12 adds the severity tests, the `DanglingRef` triggers and the coverage ledger.
 mod common;
 use common::*;
 use serde_json::{json, Value};
@@ -182,13 +183,15 @@ fn irstale_triggers_are_distinct_from_malformed() {
     let ws = compiled("stale-prose");
     ws.replace("slotted.sigil", "at most 7 days", "at most 8 days");
     let c = ws.check(&["--design-only"]);
-    assert!(c.of("IrStale").iter().any(|d| d.2.contains("no compiled IR row")), "{:?}", c.all());
+    assert!(c.of("IrStale").iter().any(|d| d.0 == "Err" && d.2.contains("no compiled IR row")), "{:?}", c.all());
+    assert_eq!(c.code, 1, "{:?}", c.all());
     assert!(c.of("MalformedStateRow").is_empty(), "{:?}", c.all());
     // another well-formed 16-hex sha is stale
     let ws = compiled("stale-sha");
     tamper(&ws, "Booking", "r_window", &|v| v["sha"] = json!("0123456789abcdef"));
     let c = ws.check(&["--design-only"]);
-    assert!(c.of("IrStale").iter().any(|d| d.2.contains("sha does not match")), "{:?}", c.all());
+    assert!(c.of("IrStale").iter().any(|d| d.0 == "Err" && d.2.contains("sha does not match")), "{:?}", c.all());
+    assert_eq!(ws.check(&["--design-only", "--strict"]).of("IrStale")[0].0, "Err", "IrStale is Err under --strict too");
     assert!(c.of("MalformedStateRow").is_empty(), "{:?}", c.all());
     // a sha that is not 16 hex is malformed
     let ws = compiled("bad-sha");
@@ -475,4 +478,392 @@ fn a_kernel_component_is_exempt_at_runtime_and_in_the_ratchet_check() {
     tamper(&ws, "Core", "r_core", &|v| v["facts"].as_array_mut().unwrap().retain(|f| f != &kernel));
     let m = runtime(&ws);
     assert!(m.iter().any(|m| m.contains("runtime import Booking -> Core outside allowed set")), "{m:?}");
+}
+
+// ---- U12: severities per DESIGN §5, the `DanglingRef` sources, and the coverage ledger (R16) ----
+
+/// The severity of every `code` finding in a plain, a `--strict` and a `--gate --base <this workspace>` check (each run
+/// must report the code, always at one severity).
+fn sevs(ws: &Ws, design_only: bool, code: &str) -> [String; 3] {
+    let root = ws.root.to_str().unwrap();
+    [vec![], vec!["--strict"], vec!["--gate", "--base", root]].map(|mut extra| {
+        if design_only {
+            extra.insert(0, "--design-only");
+        }
+        let c = ws.check(&extra);
+        let s: std::collections::BTreeSet<String> = c.of(code).into_iter().map(|d| d.0).collect();
+        assert_eq!(s.len(), 1, "{code} {extra:?}: want findings at exactly one severity: {:?}", c.all());
+        s.into_iter().next().unwrap()
+    })
+}
+
+/// `compiled` with Booking managed over `src/booking.ts`.
+fn managed(tag: &str) -> Ws {
+    let ws = compiled(tag);
+    ws.config_components(json!({"Booking": {"scope": ["src/booking.ts"]}}));
+    ws
+}
+
+fn bindings(ws: &Ws, rows: &[Value]) {
+    ws.write(".sigil/bindings/Booking.jsonl", &rows.iter().map(|r| r.to_string() + "\n").collect::<String>());
+}
+
+const SUBMIT: &str = "src/booking.ts::submitBookingRequest";
+
+#[test]
+fn forbidden_dependency_is_err_in_every_mode() {
+    let ws = vocab("sev-forbidden");
+    // Booking `@import`s Rooms, so the exclusion path exists through the vocabulary edge
+    add(&ws, "Booking", vec![forbids(json!({"Comp": "Rooms"}))]);
+    assert_eq!(sevs(&ws, true, "ForbiddenDependency"), ["Err", "Err", "Err"]);
+    assert_eq!(ws.check(&["--design-only"]).code, 1);
+}
+
+#[test]
+fn closed_world_violation_is_warn_locally_and_err_under_strict_and_gate() {
+    let ws = vocab("sev-closed");
+    add(&ws, "Booking", vec![closed("Booking"), json!({"Depends": {"subject": "Booking", "target": {"Comp": "Calendar"}}})]);
+    assert_eq!(sevs(&ws, true, "ClosedWorldViolation"), ["Warn", "Err", "Err"]);
+    let local = ws.check(&["--design-only"]);
+    assert_eq!((local.code, local.of("ClosedWorldViolation").len()), (0, 1), "a Warn alone does not fail the check: {:?}", local.all());
+    assert_eq!(ws.check(&["--design-only", "--strict"]).code, 1);
+}
+
+#[test]
+fn visibility_breach_is_err_in_every_mode() {
+    let ws = vocab("sev-visibility");
+    add(&ws, "Rooms", vec![only_importer(&["Booking"])]);
+    add(&ws, "Calendar", vec![imports_tag("Calendar", "Rooms", TAG)]);
+    assert_eq!(sevs(&ws, true, "VisibilityBreach"), ["Err", "Err", "Err"]);
+    assert_eq!(ws.check(&["--design-only"]).code, 1);
+}
+
+#[test]
+fn dependency_cycle_is_warn_unless_acyclic_covers_it() {
+    let ws = vocab("sev-cycle");
+    // Booking `@import`s Rooms; a `Depends` back closes the cycle
+    add(&ws, "Rooms", vec![json!({"Depends": {"subject": "Rooms", "target": {"Comp": "Booking"}}})]);
+    let c = ws.check(&["--design-only"]);
+    let cy = c.of("DependencyCycle");
+    assert_eq!((cy.len(), cy[0].0.as_str(), cy[0].1.as_str()), (1, "Warn", "Booking,Rooms"), "{:?}", c.all());
+    assert_eq!(c.code, 0, "an unclaimed cycle is a Warn");
+    // an `Acyclic` claim over a member makes the same cycle an Err in every mode
+    add(&ws, "Booking", vec![json!({"Acyclic": {"over": ["Booking", "Rooms"], "declared_in": "Booking"}})]);
+    assert_eq!(sevs(&ws, true, "DependencyCycle"), ["Err", "Err", "Err"]);
+    assert_eq!(ws.check(&["--design-only"]).code, 1);
+}
+
+#[test]
+fn dangling_ref_an_unknown_component_in_a_fact() {
+    let ws = vocab("dangle-fact");
+    add(&ws, "Booking", vec![json!({"Depends": {"subject": "Booking", "target": {"Comp": "Nowhere"}}})]);
+    assert_eq!(sevs(&ws, true, "DanglingRef"), ["Err", "Err", "Err"]);
+    let c = ws.check(&["--design-only"]);
+    let d = c.of("DanglingRef");
+    assert!(d.len() == 1 && d[0].1.starts_with("Booking:constraints:") && d[0].2.contains("Nowhere"), "{:?}", c.all());
+    assert_eq!(c.code, 1);
+}
+
+#[test]
+fn dangling_ref_sync_apply_rejects_a_fact_naming_an_unknown_component() {
+    let ws = compiled("dangle-apply");
+    tamper(&ws, "Booking", "r_window", &|v| {
+        v["facts"] = json!([]);
+        v.as_object_mut().unwrap().remove("unformalized");
+    });
+    let pack = ws.run(&["sync", "--pack", "--component", "Booking"]).1;
+    let h = pack.lines().find(|l| l.contains("constraints:")).unwrap().split_whitespace().next().unwrap().to_string();
+    let id = pack.split_whitespace().nth(3).unwrap().to_string();
+    let rule = json!({"Rule": {"id": "r_window", "tag": "booking request", "summary": "r_window"}});
+    let r = ws.apply(
+        &json!({"pack_id": id, "items": [{"handle": h, "facts": [rule, {"Depends": {"subject": "Booking", "target": {"Comp": "Nowhere"}}}]}]}).to_string(),
+    );
+    assert!(r["committed"].as_array().unwrap().is_empty(), "{r}");
+    assert_eq!(r["rejected"][0][1], json!("DanglingRef: Nowhere"), "{r}");
+}
+
+#[test]
+fn dangling_ref_a_waives_naming_a_missing_decisions_group() {
+    let ws = compiled("dangle-waives");
+    bindings(&ws, &[json!({"kind": "Waives", "comp": "Booking", "sym": SUBMIT, "group": "no such group"})]);
+    assert_eq!(sevs(&ws, true, "DanglingRef"), ["Err", "Err", "Err"]);
+    let c = ws.check(&["--design-only"]);
+    assert!(c.of("DanglingRef").iter().any(|d| d.1 == "Booking" && d.2.contains("missing decisions group `no such group`")), "{:?}", c.all());
+    assert_eq!(c.code, 1);
+}
+
+#[test]
+fn dangling_ref_a_binding_to_an_undeclared_component() {
+    let ws = managed("dangle-comp");
+    ws.write(".sigil/bindings/Ghost.jsonl", &(json!({"kind": "Implements", "comp": "Ghost", "tag": "booking request", "sym": SUBMIT}).to_string() + "\n"));
+    assert_eq!(sevs(&ws, false, "DanglingRef"), ["Err", "Err", "Err"]);
+    let c = ws.check(&[]);
+    assert!(c.of("DanglingRef").iter().any(|d| d.1 == "Ghost" && d.2.contains("undeclared component")), "{:?}", c.all());
+    assert_eq!(c.code, 1);
+}
+
+#[test]
+fn dangling_ref_implements_of_an_unknown_tag() {
+    let ws = managed("dangle-tag");
+    bindings(&ws, &[json!({"kind": "Implements", "comp": "Booking", "tag": "no such tag", "sym": SUBMIT})]);
+    assert_eq!(sevs(&ws, false, "DanglingRef"), ["Err", "Err", "Err"]);
+    let c = ws.check(&[]);
+    assert!(c.of("DanglingRef").iter().any(|d| d.1 == "Booking" && d.2.contains("unknown Tag `no such tag`")), "{:?}", c.all());
+    assert!(c.of("BrokenBinding").is_empty(), "the unknown Tag is its own finding, not a broken symbol: {:?}", c.all());
+    assert_eq!(c.code, 1);
+}
+
+#[test]
+fn dangling_ref_implements_rule_and_tested_by_of_an_unknown_rule() {
+    let ws = managed("dangle-rule");
+    bindings(
+        &ws,
+        &[
+            json!({"kind": "ImplementsRule", "comp": "Booking", "rule": "r_nope", "sym": SUBMIT}),
+            json!({"kind": "TestedBy", "comp": "Booking", "rule": "r_also_nope", "test": "tests/none.test.ts::x"}),
+        ],
+    );
+    assert_eq!(sevs(&ws, false, "DanglingRef"), ["Err", "Err", "Err"]);
+    let c = ws.check(&[]);
+    let d = c.of("DanglingRef");
+    assert!(d.iter().any(|d| d.2.contains("unknown rule r_nope")) && d.iter().any(|d| d.2.contains("unknown rule r_also_nope")), "{:?}", c.all());
+    assert_eq!(c.code, 1);
+}
+
+#[test]
+fn obligation_unbindable_is_warn_in_every_mode() {
+    let ws = managed("sev-obligation");
+    // Booking exposes `booking request` and `range change`; nothing is bound yet
+    assert_eq!(sevs(&ws, false, "ObligationUnbindable"), ["Warn", "Warn", "Warn"]);
+    let c = ws.check(&[]);
+    let ou = c.of("ObligationUnbindable");
+    assert!(ou.len() == 2 && ou.iter().all(|d| d.1 == "Booking"), "{:?}", c.all());
+}
+
+#[test]
+fn broken_binding_is_err_for_a_missing_symbol_and_a_missing_test() {
+    let ws = managed("sev-broken");
+    bindings(
+        &ws,
+        &[
+            json!({"kind": "Implements", "comp": "Booking", "tag": "booking request", "sym": "src/booking.ts::missingFn"}),
+            json!({"kind": "ImplementsRule", "comp": "Booking", "rule": "r_window", "sym": "src/booking.ts::alsoMissing"}),
+            json!({"kind": "TestedBy", "comp": "Booking", "rule": "r_window", "test": "tests/none.test.ts::x"}),
+        ],
+    );
+    assert_eq!(sevs(&ws, false, "BrokenBinding"), ["Err", "Err", "Err"]);
+    let c = ws.check(&[]);
+    let bb = c.of("BrokenBinding");
+    assert_eq!(bb.len(), 3, "{:?}", c.all());
+    for needle in ["missing symbol src/booking.ts::missingFn", "missing symbol src/booking.ts::alsoMissing", "test tests/none.test.ts::x not found on disk"] {
+        assert!(bb.iter().any(|d| d.1 == "Booking" && d.2.contains(needle)), "{needle}: {bb:?}");
+    }
+    assert_eq!(c.code, 1);
+}
+
+#[test]
+fn unexplained_export_is_warn_locally_err_under_strict_and_err_for_a_ratchet_component() {
+    let ws = managed("sev-unexplained");
+    // no bindings and no baseline: both exports are unexplained; the component is not strict
+    assert_eq!(sevs(&ws, false, "UnexplainedExport"), ["Warn", "Err", "Warn"], "only `--strict` and a strict component escalate it");
+    // a ratchet component: a new export after the freeze is Err without any flag
+    let ws = compiled("sev-unexplained-ratchet");
+    assert_eq!(ws.run(&["ratchet", "Booking", "--scope", "src/booking.ts"]).0, 0);
+    assert!(ws.check(&[]).of("UnexplainedExport").is_empty(), "the frozen baseline explains every export");
+    ws.write("src/booking.ts", &(ws.read("src/booking.ts") + "\nexport function sneakyNewExport() { return 1; }\n"));
+    let c = ws.check(&[]);
+    let ue = c.of("UnexplainedExport");
+    assert_eq!((ue.len(), ue[0].0.as_str()), (1, "Err"), "{:?}", c.all());
+    assert!(ue[0].2.contains("sneakyNewExport"), "{ue:?}");
+    assert_eq!(c.code, 1);
+}
+
+#[test]
+fn waiver_obsolete_is_warn_in_every_mode() {
+    let ws = compiled("sev-waiver");
+    assert_eq!(ws.run(&["ratchet", "Booking", "--scope", "src/booking.ts"]).0, 0);
+    // drop a frozen export
+    let t = ws.read("src/booking.ts");
+    ws.write("src/booking.ts", &t[..t.find("export function changePendingRange").unwrap()]);
+    assert_eq!(sevs(&ws, false, "WaiverObsolete"), ["Warn", "Warn", "Warn"]);
+    let c = ws.check(&[]);
+    let wo = c.of("WaiverObsolete");
+    assert!(wo.len() == 1 && wo[0].2.contains("changePendingRange") && wo[0].2.contains("--tighten"), "{:?}", c.all());
+}
+
+#[test]
+fn config_ambiguous_scope_is_err_through_check() {
+    let ws = compiled("sev-scope");
+    // an exact tie: both components claim `src/*.ts` with identical rank
+    ws.config_components(json!({"Booking": {"scope": ["src/*.ts"]}, "Rooms": {"scope": ["src/*.ts"]}}));
+    assert_eq!(sevs(&ws, false, "ConfigAmbiguousScope"), ["Err", "Err", "Err"]);
+    let c = ws.check(&[]);
+    let amb = c.of("ConfigAmbiguousScope");
+    assert!(amb.iter().any(|d| d.1 == "src/booking.ts") && amb.iter().any(|d| d.1 == "src/rooms.ts"), "{:?}", c.all());
+    assert_eq!(c.code, 1);
+    // a strictly more specific scope breaks the tie
+    ws.config_components(json!({"Booking": {"scope": ["src/booking.ts"]}, "Rooms": {"scope": ["src/*.ts"]}}));
+    assert!(ws.check(&[]).of("ConfigAmbiguousScope").is_empty());
+}
+
+// ---- the ledger ----
+
+/// The 20 gated diagnostics: DESIGN §5's 18 core codes plus the two operational ones that exist in Phase 1.
+/// `MergeDriverMissing` and `AmbiguousTestMatch` are deliberately not gated.
+const GATED: [&str; 20] = [
+    "ForbiddenDependency",
+    "ClosedWorldViolation",
+    "VisibilityBreach",
+    "DependencyCycle",
+    "DanglingRef",
+    "IrStale",
+    "MalformedStateRow",
+    "FactsHollowed",
+    "FabricatedTarget",
+    "BrokenBinding",
+    "ObligationUnbindable",
+    "AnchorLost",
+    "UnexplainedExport",
+    "WaiverObsolete",
+    "RuleConflict",
+    "RuleRefuted",
+    "LinkedTestUnrun",
+    "ChallengeOpen",
+    "ConfigAmbiguousScope",
+    "PackStale",
+];
+
+/// `(key, test function, file relative to the crate root)`; the test triggers `key` directly and asserts its severity.
+type Entry = (&'static str, &'static str, &'static str);
+
+const LEDGER: &[Entry] = &[
+    ("ForbiddenDependency", "forbidden_dependency_is_err_in_every_mode", "tests/diagnostics.rs"),
+    ("ClosedWorldViolation", "closed_world_violation_is_warn_locally_and_err_under_strict_and_gate", "tests/diagnostics.rs"),
+    ("VisibilityBreach", "visibility_breach_is_err_in_every_mode", "tests/diagnostics.rs"),
+    ("DependencyCycle", "dependency_cycle_is_warn_unless_acyclic_covers_it", "tests/diagnostics.rs"),
+    ("DanglingRef", "dangling_ref_an_unknown_component_in_a_fact", "tests/diagnostics.rs"),
+    ("DanglingRef", "dangling_ref_sync_apply_rejects_a_fact_naming_an_unknown_component", "tests/diagnostics.rs"),
+    ("DanglingRef", "dangling_ref_a_waives_naming_a_missing_decisions_group", "tests/diagnostics.rs"),
+    ("DanglingRef", "dangling_ref_a_binding_to_an_undeclared_component", "tests/diagnostics.rs"),
+    ("DanglingRef", "dangling_ref_implements_of_an_unknown_tag", "tests/diagnostics.rs"),
+    ("DanglingRef", "dangling_ref_implements_rule_and_tested_by_of_an_unknown_rule", "tests/diagnostics.rs"),
+    ("IrStale", "irstale_triggers_are_distinct_from_malformed", "tests/diagnostics.rs"),
+    ("MalformedStateRow", "bare_facts_row_is_malformed_not_stale", "tests/diagnostics.rs"),
+    ("FactsHollowed", "rewording_a_rule_facet_to_unformalized_is_erosion_err_under_gate_and_warn_locally", "tests/amendments.rs"),
+    ("FactsHollowed", "a_lone_same_key_downgrade_is_one_err_in_every_mode_and_no_answer_clears_it", "tests/amendments.rs"),
+    ("FabricatedTarget", "check_reports_fabricated_target_and_the_row_feeds_nothing", "tests/diagnostics.rs"),
+    ("BrokenBinding", "broken_binding_is_err_for_a_missing_symbol_and_a_missing_test", "tests/diagnostics.rs"),
+    ("ObligationUnbindable", "obligation_unbindable_is_warn_in_every_mode", "tests/diagnostics.rs"),
+    ("AnchorLost", "probe_on_a_renamed_file_is_anchor_lost_for_absent_and_present", "tests/amendments.rs"),
+    ("UnexplainedExport", "unexplained_export_is_warn_locally_err_under_strict_and_err_for_a_ratchet_component", "tests/diagnostics.rs"),
+    ("WaiverObsolete", "waiver_obsolete_is_warn_in_every_mode", "tests/diagnostics.rs"),
+    ("RuleConflict", "test_belnap_polarity_and_subset_run", "tests/slotted.rs"),
+    ("RuleRefuted", "test_belnap_polarity_and_subset_run", "tests/slotted.rs"),
+    ("LinkedTestUnrun", "test_belnap_polarity_and_subset_run", "tests/slotted.rs"),
+    ("ChallengeOpen", "a_catch_in_an_implements_rule_bound_symbol_blocks_under_gate", "tests/amendments.rs"),
+    ("ConfigAmbiguousScope", "config_ambiguous_scope_is_err_through_check", "tests/diagnostics.rs"),
+    ("PackStale", "editing_the_bound_function_makes_the_bind_handle_pack_stale", "tests/amendments.rs"),
+];
+
+const AES: [&str; 7] = ["AE1", "AE2", "AE3", "AE4", "AE5", "AE6", "AE7"];
+
+/// Acceptance examples of the engine-amendments plan, each mapped to the passing tests that run it.
+const AE_LEDGER: &[Entry] = &[
+    ("AE1", "test_whole_slotted_greenfield", "tests/slotted.rs"),
+    ("AE1", "explicit_imports_of_a_protected_tag_breach_only_for_the_unallowed_importer", "tests/diagnostics.rs"),
+    ("AE2", "ae2_pkg_accepted_in_backticks_and_rejected_inside_a_longer_word", "src/evidence.rs"),
+    ("AE2", "ae2_path_directory_matches_a_glob_in_prose", "src/evidence.rs"),
+    ("AE2", "a_target_named_only_in_a_sibling_facet_is_fabricated", "tests/diagnostics.rs"),
+    ("AE3", "rewording_a_rule_facet_to_unformalized_is_erosion_err_under_gate_and_warn_locally", "tests/amendments.rs"),
+    ("AE3", "deleted_rule_with_its_paragraph_stays_err_until_a_matching_tty_answer", "tests/amendments.rs"),
+    ("AE3", "dropping_another_fact_changes_code_fp_and_reopens_the_challenge", "tests/amendments.rs"),
+    ("AE3", "erosion_answers_are_refused_at_write_time_when_short_or_for_the_wrong_component", "tests/amendments.rs"),
+    ("AE4", "an_unbound_catch_is_info_in_check_gate_and_brief_and_the_gate_passes", "tests/amendments.rs"),
+    ("AE4", "a_catch_in_an_implements_rule_bound_symbol_blocks_under_gate", "tests/amendments.rs"),
+    ("AE4", "brief_lists_all_four_blocking_challenges_in_full_and_both_non_blocking_ones", "tests/amendments.rs"),
+    ("AE4", "brief_caps_only_the_non_blocking_challenges_at_three", "tests/amendments.rs"),
+    ("AE5", "two_applies_started_together_both_land_in_the_same_ir_file", "tests/lock.rs"),
+    ("AE5", "a_waiting_apply_revalidates_after_the_holder_changed_state_and_returns_pack_stale", "tests/lock.rs"),
+    ("AE5", "every_cli_writer_exits_2_busy_after_ten_seconds_and_no_sigil_file_differs", "tests/lock.rs"),
+    ("AE6", "editing_a_different_function_in_the_file_leaves_a_bind_handle_valid", "tests/amendments.rs"),
+    ("AE6", "editing_the_bound_function_makes_the_bind_handle_pack_stale", "tests/amendments.rs"),
+    ("AE7", "probe_on_a_renamed_file_is_anchor_lost_for_absent_and_present", "tests/amendments.rs"),
+];
+
+/// Is `name` a `#[test]` function in `text`? (`#[test]` may be followed by further attributes before the `fn`.)
+fn has_test_fn(text: &str, name: &str) -> bool {
+    let sig = format!("fn {name}(");
+    let lines: Vec<&str> = text.lines().map(str::trim).collect();
+    lines.iter().enumerate().any(|(i, l)| l.starts_with(&sig) && lines[..i].iter().rev().take_while(|p| p.starts_with("#[")).any(|p| *p == "#[test]"))
+}
+
+/// What is wrong with `ledger` as the proof of `keys`: a key with no entry, an entry for a key outside the set, an entry
+/// outside `tests/` and `src/`, or a named function that is not a `#[test]` in its file (`read` supplies a file's text).
+fn ledger_problems(keys: &[&str], ledger: &[Entry], read: &dyn Fn(&str) -> Option<String>) -> Vec<String> {
+    let mut out = vec![];
+    for k in keys.iter().filter(|k| !ledger.iter().any(|e| e.0 == **k)) {
+        out.push(format!("{k}: no ledger entry"));
+    }
+    for (k, test, file) in ledger {
+        if !keys.contains(k) {
+            out.push(format!("{k}: not in the gated set"));
+        }
+        if !(file.starts_with("tests/") || file.starts_with("src/")) {
+            out.push(format!("{k}: {file} is not under tests/ or src/"));
+        } else if !read(file).is_some_and(|t| has_test_fn(&t, test)) {
+            out.push(format!("{k}: `{test}` is not a #[test] function in {file}"));
+        }
+    }
+    out
+}
+
+fn from_disk(file: &str) -> Option<String> {
+    std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(file)).ok()
+}
+
+#[test]
+fn every_gated_diagnostic_has_a_ledger_entry_naming_an_existing_test() {
+    assert_eq!(GATED.len(), 20);
+    let set: std::collections::BTreeSet<&str> = GATED.iter().copied().collect();
+    assert_eq!(set.len(), 20, "GATED has duplicates");
+    let p = ledger_problems(&GATED, LEDGER, &from_disk);
+    assert!(p.is_empty(), "{p:#?}");
+    // the two operational codes outside the gate stay out of it
+    for k in ["MergeDriverMissing", "AmbiguousTestMatch"] {
+        assert!(!GATED.contains(&k) && !LEDGER.iter().any(|e| e.0 == k), "{k} is not a gated diagnostic");
+    }
+}
+
+#[test]
+fn the_ledger_check_fails_when_an_entry_is_removed_misnamed_or_added_outside_the_gate() {
+    // removing every entry of any one code makes the check fail
+    for k in GATED {
+        let without: Vec<Entry> = LEDGER.iter().copied().filter(|e| e.0 != k).collect();
+        let p = ledger_problems(&GATED, &without, &from_disk);
+        assert_eq!(p, [format!("{k}: no ledger entry")], "removing {k}");
+    }
+    // ForbiddenDependency has exactly one entry, so dropping the first ledger row drops the code
+    let one: Vec<Entry> = LEDGER.iter().copied().skip(1).collect();
+    assert_eq!(ledger_problems(&GATED, &one, &from_disk), ["ForbiddenDependency: no ledger entry"]);
+    // a test name that does not exist, an existing function that is not a #[test], and a missing file are all refused
+    let mut bad: Vec<Entry> = LEDGER.to_vec();
+    bad.push(("ForbiddenDependency", "no_such_test_anywhere", "tests/diagnostics.rs"));
+    bad.push(("ForbiddenDependency", "sevs", "tests/diagnostics.rs"));
+    bad.push(("ForbiddenDependency", "x", "tests/missing.rs"));
+    bad.push(("ForbiddenDependency", "x", "docs/x.rs"));
+    assert_eq!(ledger_problems(&GATED, &bad, &from_disk).len(), 4);
+    // the two ungated operational codes are refused if someone adds them
+    for k in ["MergeDriverMissing", "AmbiguousTestMatch"] {
+        let mut with = LEDGER.to_vec();
+        with.push((k, "forbidden_dependency_is_err_in_every_mode", "tests/diagnostics.rs"));
+        assert_eq!(ledger_problems(&GATED, &with, &from_disk), [format!("{k}: not in the gated set")]);
+    }
+}
+
+#[test]
+fn every_acceptance_example_maps_to_existing_passing_tests() {
+    let p = ledger_problems(&AES, AE_LEDGER, &from_disk);
+    assert!(p.is_empty(), "{p:#?}");
+    let without: Vec<Entry> = AE_LEDGER.iter().copied().filter(|e| e.0 != "AE5").collect();
+    assert_eq!(ledger_problems(&AES, &without, &from_disk), ["AE5: no ledger entry"]);
 }
