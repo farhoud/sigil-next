@@ -1,0 +1,321 @@
+//! Engine amendments (Phase 1B) acceptance tests. U4: observed `OnlyImporter` enforcement and fail-closed `Probe`.
+mod common;
+use common::*;
+use serde_json::{json, Value};
+use std::path::PathBuf;
+
+const TAG: &str = "transactional entry";
+const SYM: &str = "src/rooms/impl.ts::markRoomArchived";
+
+fn design() -> String {
+    let comp = |name: &str, iface: &str| {
+        let l = name.to_lowercase();
+        format!(
+            "component {name} {{\n  goal {{\n    {name} keeps its own state.\n  }}\n  constraints {{\n    {name} keeps one *{l} rule*.\n  }}\n  interface {{\n    {iface}\n  }}\n}}\n"
+        )
+    };
+    [
+        comp("Rooms", &format!("Rooms offers a *{TAG}* for edits.")),
+        comp("Booking", "Booking offers a *booking request* to renters."),
+        comp("Calendar", "Calendar offers a *slot* to renters."),
+    ]
+    .join("\n")
+}
+
+fn golden(comp: &str, contract: &str, _prose: &str) -> Option<Value> {
+    (contract == "constraints").then(|| json!([{"Rule": {"id": format!("r_{}", comp.to_lowercase()), "tag": "x", "summary": "x"}}]))
+}
+
+/// Rewrite the IR row whose text contains `contains` (test-side tampering).
+fn tamper(ws: &Ws, comp: &str, contains: &str, f: &dyn Fn(&mut Value)) {
+    let p = ws.root.join(format!(".sigil/ir/{comp}.jsonl"));
+    let mut hit = false;
+    let rows: Vec<String> = std::fs::read_to_string(&p)
+        .unwrap()
+        .lines()
+        .map(|l| {
+            let mut v: Value = serde_json::from_str(l).unwrap();
+            if l.contains(contains) {
+                f(&mut v);
+                hit = true;
+            }
+            v.to_string()
+        })
+        .collect();
+    std::fs::write(&p, rows.join("\n") + "\n").unwrap();
+    assert!(hit, "no row contains {contains}");
+}
+
+/// Append facts to a component's constraints row.
+fn add(ws: &Ws, comp: &str, extra: Vec<Value>) {
+    tamper(ws, comp, &format!("r_{}", comp.to_lowercase()), &|v| v["facts"].as_array_mut().unwrap().extend(extra.clone()));
+}
+
+fn only_tag(allowed: &[&str]) -> Value {
+    json!({"OnlyImporter": {"of": {"Tag": {"comp": "Rooms", "tag": TAG}}, "allowed": allowed, "declared_in": "Rooms"}})
+}
+
+fn only_comp(allowed: &[&str]) -> Value {
+    json!({"OnlyImporter": {"of": {"Comp": "Rooms"}, "allowed": allowed, "declared_in": "Rooms"}})
+}
+
+const IMPL: &str = "export function markRoomArchived(id: string) { return id; }\nexport function otherThing() { return 1; }\n";
+const BARREL: &str = "export { markRoomArchived, otherThing } from \"./impl\";\n";
+
+/// Three managed components (Rooms, Booking, Calendar) plus unmanaged `src/util`, compiled once with `markRoomArchived`
+/// bound by `Implements` to Rooms' Tag. Baseline code has no cross-component imports. Each caller gets its own copy.
+fn base(tag: &str) -> Ws {
+    static TEMPLATE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    let t = TEMPLATE.get_or_init(|| {
+        let ws = empty_ws("amend-template", "amend");
+        ws.write("app.sigil", &design());
+        ws.write("src/rooms/impl.ts", IMPL);
+        ws.write("src/rooms/index.ts", BARREL);
+        ws.write("src/booking/b.ts", "export function book() { return 1; }\n");
+        ws.write("src/calendar/c.ts", "export function slot() { return 1; }\n");
+        ws.write("src/util/u.ts", "export function helper() { return 1; }\n");
+        ws.config_components(json!({
+            "Rooms": {"scope": ["src/rooms/**"]},
+            "Booking": {"scope": ["src/booking/**"]},
+            "Calendar": {"scope": ["src/calendar/**"]},
+        }));
+        let st = ws.compile(&golden, &|_, _, _| None);
+        assert_eq!(st.fallbacks, 0, "{st:?}");
+        let r = ws.apply(&json!({"pack_id": "direct", "items": [{"new": "Implements", "comp": "Rooms", "tag": TAG, "sym": SYM}]}).to_string());
+        assert_eq!(r["committed"].as_array().unwrap().len(), 1, "{r}");
+        ws.root
+    });
+    let root = std::env::temp_dir().join(format!("sigil-spike-{}-amend-{tag}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    copy_dir(t, &root);
+    Ws { root }
+}
+
+/// `VisibilityBreach` locations from a full (non design-only) check.
+fn breaches(ws: &Ws) -> Vec<(String, String)> {
+    ws.check(&[]).of("VisibilityBreach").into_iter().map(|d| (d.1, d.2)).collect()
+}
+
+fn breached(ws: &Ws, who: &[&str]) {
+    let c = ws.check(&[]);
+    let mut got: Vec<String> = c.of("VisibilityBreach").into_iter().map(|d| d.1).collect();
+    got.sort();
+    got.dedup();
+    assert_eq!(got, who, "{:?}", c.all());
+    assert!(c.of("VisibilityBreach").iter().all(|d| d.0 == "Err"), "{:?}", c.all());
+}
+
+// ---- U4: fail-closed Probe (KTD7) ----
+
+fn probe(ws: &Ws, glob: &str, pattern: &str, expect: &str) {
+    let r = ws.apply(
+        &json!({"pack_id": "direct", "items": [{"new": "Probe", "comp": "Booking", "rule": "r_booking", "glob": glob, "pattern": pattern, "expect": expect}]})
+            .to_string(),
+    );
+    assert_eq!(r["committed"].as_array().unwrap().len(), 1, "{r}");
+}
+
+#[test]
+fn probe_on_a_renamed_file_is_anchor_lost_for_absent_and_present() {
+    for (expect, pattern, body) in
+        [("absent", "drizzle-kit push", r#"{"scripts":{"build":"tsc"}}"#), ("present", "tsc --noEmit", r#"{"scripts":{"check":"tsc --noEmit"}}"#)]
+    {
+        let ws = base(&format!("probe-{expect}"));
+        ws.write("package.json", body);
+        probe(&ws, "package.json", pattern, expect);
+        let c = ws.check(&["--design-only"]);
+        assert!(c.of("AnchorLost").is_empty(), "{expect}: a probe that matches a file and holds passes: {:?}", c.all());
+        // rename the probed file: the ban would silently pass without fail-closed semantics
+        std::fs::rename(ws.root.join("package.json"), ws.root.join("package.renamed.json")).unwrap();
+        for extra in [&["--design-only"][..], &[][..]] {
+            let c = ws.check(extra);
+            let lost = c.of("AnchorLost");
+            assert_eq!(lost.len(), 1, "{expect}: {:?}", c.all());
+            assert_eq!((lost[0].0.as_str(), lost[0].1.as_str()), ("Err", "Booking"), "{:?}", c.all());
+            assert!(lost[0].2.contains("matches no file") && lost[0].2.contains("package.json"), "{:?}", lost);
+            assert_eq!(c.code, 1);
+        }
+    }
+}
+
+#[test]
+fn probe_with_an_invalid_glob_is_anchor_lost_and_a_non_matching_text_still_passes_for_absent() {
+    let ws = base("probe-glob");
+    ws.write("package.json", r#"{"scripts":{"build":"tsc"}}"#);
+    // a probe matching a file whose text lacks the pattern passes for `absent`
+    probe(&ws, "package.json", "drizzle-kit push", "absent");
+    // an invalid glob matches nothing, for either expectation
+    probe(&ws, "[", "anything", "absent");
+    probe(&ws, "src/{unclosed", "anything", "present");
+    let c = ws.check(&["--design-only"]);
+    let lost = c.of("AnchorLost");
+    assert_eq!(lost.len(), 2, "{:?}", c.all());
+    assert!(lost.iter().all(|d| d.0 == "Err" && d.2.contains("matches no file")), "{:?}", lost);
+    assert!(lost.iter().any(|d| d.2.contains('[')) && lost.iter().any(|d| d.2.contains("src/{unclosed")), "{:?}", lost);
+}
+
+// ---- U4: observed OnlyImporter (KTD6) ----
+
+#[test]
+fn tag_only_importer_breaches_a_non_allowed_importer_but_not_an_allowed_one() {
+    let ws = base("tag-basic");
+    add(&ws, "Rooms", vec![only_tag(&["Booking"])]);
+    assert!(breaches(&ws).is_empty(), "no imports yet: {:?}", breaches(&ws));
+    ws.write("src/booking/b.ts", "import { markRoomArchived } from \"../rooms/impl\";\nexport function book() { return markRoomArchived(\"r\"); }\n");
+    assert!(breaches(&ws).is_empty(), "the allowed importer is not a breach");
+    ws.write("src/calendar/c.ts", "import { markRoomArchived } from \"../rooms/impl\";\nexport function slot() { return markRoomArchived(\"r\"); }\n");
+    let c = ws.check(&[]);
+    let vb = c.of("VisibilityBreach");
+    assert_eq!(vb.len(), 1, "{:?}", c.all());
+    assert_eq!((vb[0].0.as_str(), vb[0].1.as_str()), ("Err", "Calendar"));
+    assert!(vb[0].2.contains(TAG) && vb[0].2.contains("src/calendar/c.ts") && vb[0].2.contains("src/rooms/impl.ts"), "{:?}", vb);
+    assert_eq!(c.code, 1);
+    // a different export of the same file is not the protected symbol
+    ws.write("src/calendar/c.ts", "import { otherThing } from \"../rooms/impl\";\nexport function slot() { return otherThing(); }\n");
+    assert!(breaches(&ws).is_empty(), "{:?}", breaches(&ws));
+}
+
+#[test]
+fn tag_breach_forms_alias_barrel_namespace_and_export_star() {
+    let cases: [(&str, &str); 6] = [
+        ("alias", "import { markRoomArchived as m } from \"../rooms/impl\";\nexport const slot = m;\n"),
+        ("barrel", "import { markRoomArchived } from \"../rooms/index\";\nexport const slot = markRoomArchived;\n"),
+        ("barrel-dir", "import { markRoomArchived } from \"../rooms\";\nexport const slot = markRoomArchived;\n"),
+        ("namespace", "import * as rooms from \"../rooms/impl\";\nexport const slot = rooms.markRoomArchived;\n"),
+        ("namespace-barrel", "import * as rooms from \"../rooms/index\";\nexport const slot = rooms.markRoomArchived;\n"),
+        ("export-star", "export * from \"../rooms/impl\";\n"),
+    ];
+    for (name, code) in cases {
+        let ws = base(&format!("tag-form-{name}"));
+        add(&ws, "Rooms", vec![only_tag(&["Booking"])]);
+        ws.write("src/calendar/c.ts", code);
+        breached(&ws, &["Calendar"]);
+        // the same import from the allowed component is not a breach
+        ws.write("src/calendar/c.ts", "export function slot() { return 1; }\n");
+        ws.write("src/booking/b.ts", code);
+        assert!(breaches(&ws).is_empty(), "{name}: allowed importer: {:?}", breaches(&ws));
+    }
+    // a re-export of the symbol by name from another component's barrel is an import too
+    let ws = base("tag-form-reexport");
+    add(&ws, "Rooms", vec![only_tag(&["Booking"])]);
+    ws.write("src/calendar/c.ts", "export { markRoomArchived as archive } from \"../rooms/impl\";\n");
+    breached(&ws, &["Calendar"]);
+}
+
+#[test]
+fn tag_import_inside_the_owning_component_is_not_a_breach() {
+    let ws = base("tag-inside");
+    add(&ws, "Rooms", vec![only_tag(&[])]);
+    ws.write(
+        "src/rooms/more.ts",
+        "import * as impl from \"./impl\";\nimport { markRoomArchived as m } from \"./index\";\nexport * from \"./impl\";\nexport const x = [impl, m];\n",
+    );
+    assert!(breaches(&ws).is_empty(), "{:?}", breaches(&ws));
+}
+
+#[test]
+fn tag_binding_through_a_barrel_alias_in_the_owning_component_is_enforced() {
+    // Implements is bound at the public barrel alias; an import of the implementation symbol is the same union-find class
+    let ws = base("tag-bound-at-barrel");
+    ws.write(".sigil/bindings/Rooms.jsonl", "");
+    let r = ws.apply(
+        &json!({"pack_id": "direct", "items": [{"new": "Implements", "comp": "Rooms", "tag": TAG, "sym": "src/rooms/index.ts::markRoomArchived"}]}).to_string(),
+    );
+    assert_eq!(r["committed"].as_array().unwrap().len(), 1, "{r}");
+    add(&ws, "Rooms", vec![only_tag(&["Booking"])]);
+    ws.write("src/calendar/c.ts", "import { markRoomArchived } from \"../rooms/impl\";\nexport const slot = markRoomArchived;\n");
+    breached(&ws, &["Calendar"]);
+}
+
+#[test]
+fn comp_only_importer_breaches_directly_or_through_an_unmanaged_file() {
+    let ws = base("comp-direct");
+    add(&ws, "Rooms", vec![only_comp(&["Booking"])]);
+    ws.write("src/booking/b.ts", "import { otherThing } from \"../rooms/impl\";\nexport const book = otherThing;\n");
+    assert!(breaches(&ws).is_empty(), "allowed importer");
+    ws.write("src/calendar/c.ts", "import { otherThing } from \"../rooms/impl\";\nexport const slot = otherThing;\n");
+    let c = ws.check(&[]);
+    let vb = c.of("VisibilityBreach");
+    assert_eq!(vb.len(), 1, "{:?}", c.all());
+    assert_eq!(vb[0].1, "Calendar");
+    assert!(vb[0].2.contains("Rooms") && vb[0].2.contains("src/calendar/c.ts"), "{:?}", vb);
+    // a side-effect-only import still reaches the component
+    ws.write("src/calendar/c.ts", "import \"../rooms/impl\";\nexport const slot = 1;\n");
+    breached(&ws, &["Calendar"]);
+
+    // through an unmanaged file: Calendar -> src/util/u.ts -> Rooms
+    let ws = base("comp-unmanaged");
+    add(&ws, "Rooms", vec![only_comp(&["Booking"])]);
+    ws.write("src/calendar/c.ts", "import { helper } from \"../util/u\";\nexport const slot = helper;\n");
+    ws.write("src/util/u.ts", "import { otherThing } from \"../rooms/impl\";\nexport const helper = otherThing;\n");
+    let c = ws.check(&[]);
+    let vb = c.of("VisibilityBreach");
+    assert_eq!(vb.len(), 1, "{:?}", c.all());
+    assert_eq!(vb[0].1, "Calendar");
+    assert!(vb[0].2.contains("src/calendar/c.ts") && vb[0].2.contains("src/util/u.ts") && vb[0].2.contains("src/rooms/impl.ts"), "{:?}", vb);
+    // the allowed importer reaching Rooms through the same unmanaged file is fine
+    ws.write("src/calendar/c.ts", "export const slot = 1;\n");
+    ws.write("src/booking/b.ts", "import { helper } from \"../util/u\";\nexport const book = helper;\n");
+    assert!(breaches(&ws).is_empty(), "{:?}", breaches(&ws));
+}
+
+#[test]
+fn tag_breach_through_an_unmanaged_file_is_attributed_to_the_managed_importer() {
+    let ws = base("tag-unmanaged");
+    add(&ws, "Rooms", vec![only_tag(&["Booking"])]);
+    ws.write("src/calendar/c.ts", "import { helper } from \"../util/u\";\nexport const slot = helper;\n");
+    ws.write("src/util/u.ts", "import { markRoomArchived } from \"../rooms/impl\";\nexport const helper = markRoomArchived;\n");
+    breached(&ws, &["Calendar"]);
+}
+
+#[test]
+fn a_caller_of_an_allowed_importer_is_not_breached() {
+    for (name, prot) in [("comp", only_comp(&["Booking"])), ("tag", only_tag(&["Booking"]))] {
+        let ws = base(&format!("bounded-{name}"));
+        add(&ws, "Rooms", vec![prot]);
+        ws.write("src/booking/b.ts", "import { markRoomArchived } from \"../rooms/impl\";\nexport const book = markRoomArchived;\n");
+        ws.write("src/calendar/c.ts", "import { book } from \"../booking/b\";\nexport const slot = book;\n");
+        assert!(breaches(&ws).is_empty(), "{name}: the walk stops at the managed Booking: {:?}", breaches(&ws));
+        // ... but Calendar importing Rooms directly as well is still a breach
+        ws.write(
+            "src/calendar/c.ts",
+            "import { book } from \"../booking/b\";\nimport { markRoomArchived } from \"../rooms/impl\";\nexport const slot = [book, markRoomArchived];\n",
+        );
+        breached(&ws, &["Calendar"]);
+    }
+}
+
+#[test]
+fn unbound_tag_is_not_enforced_in_code_and_stays_unbindable() {
+    let ws = base("tag-unbound");
+    ws.write(".sigil/bindings/Rooms.jsonl", "");
+    add(&ws, "Rooms", vec![only_tag(&["Booking"]), json!({"Exposes": {"tag": TAG}})]);
+    ws.write(
+        "src/calendar/c.ts",
+        "import * as rooms from \"../rooms/impl\";\nimport { markRoomArchived } from \"../rooms/index\";\nexport const slot = [rooms, markRoomArchived];\n",
+    );
+    let c = ws.check(&[]);
+    assert!(c.of("VisibilityBreach").is_empty(), "{:?}", c.all());
+    let ou = c.of("ObligationUnbindable");
+    assert!(ou.iter().any(|d| d.1 == "Rooms" && d.2.contains(TAG)), "{:?}", c.all());
+}
+
+#[test]
+fn type_only_imports_of_the_bound_symbol_do_not_breach() {
+    let ws = base("tag-type-only");
+    add(&ws, "Rooms", vec![only_tag(&["Booking"])]);
+    ws.write(
+        "src/calendar/c.ts",
+        "import type { markRoomArchived } from \"../rooms/impl\";\nimport { type markRoomArchived as m2 } from \"../rooms/impl\";\nexport type T = typeof markRoomArchived;\nexport type U = typeof m2;\n",
+    );
+    assert!(breaches(&ws).is_empty(), "{:?}", breaches(&ws));
+}
+
+#[test]
+fn observed_only_importer_is_skipped_by_design_only() {
+    let ws = base("design-only");
+    add(&ws, "Rooms", vec![only_tag(&["Booking"])]);
+    ws.write("src/calendar/c.ts", "import { markRoomArchived } from \"../rooms/impl\";\nexport const slot = markRoomArchived;\n");
+    assert!(ws.check(&["--design-only"]).of("VisibilityBreach").is_empty());
+    assert_eq!(ws.check(&[]).of("VisibilityBreach").len(), 1);
+}

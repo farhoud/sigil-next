@@ -206,33 +206,61 @@ fn tkey(t: &Target) -> String {
     }
 }
 
-/// Dual `TComp`/`TPath` emission (+ `TPkg`) for everything reachable from a component's files.
-/// `stop_at_managed` bounds the walk at other managed components (direct dependencies only).
-pub fn observed_targets(w: &World, comp: &str, prefixes: &BTreeSet<String>, stop_at_managed: bool) -> BTreeMap<String, Vec<String>> {
-    let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+/// One runtime import met by the walk from a component's files.
+pub struct ImportEdge<'a> {
+    /// The importing file.
+    pub from: String,
+    /// Files walked from the component's own file to `from`, inclusive.
+    pub path: Vec<String>,
+    pub imp: &'a ts::Imp,
+    /// The resolved intra-repo file, if the specifier resolves to one.
+    pub to: Option<String>,
+}
+
+impl ImportEdge<'_> {
+    /// The path from the component's file through `from` to the resolved file.
+    pub fn via(&self) -> Vec<String> {
+        [self.path.clone(), self.to.iter().cloned().collect()].concat()
+    }
+}
+
+/// The single runtime import walk, breadth first from a component's files. Every import of every walked file is yielded
+/// in walk order. `stop_at_managed` bounds the walk at other managed components (direct dependencies only), so edges are
+/// attributed to direct importers or importers reached through unmanaged files.
+pub fn walk_imports<'a>(w: &'a World, comp: &str, stop_at_managed: bool) -> Vec<ImportEdge<'a>> {
+    let mut out = vec![];
     let mut q: VecDeque<(String, Vec<String>)> = w.comp_files(comp).into_iter().map(|f| (f.clone(), vec![f.clone()])).collect();
     let mut seen: BTreeSet<String> = q.iter().map(|x| x.0.clone()).collect();
     while let Some((f, path)) = q.pop_front() {
         let Some(ff) = w.code.get(&f) else { continue };
         for imp in &ff.imports {
-            if let Some(p) = ts::pkg_name(&imp.spec) {
-                out.entry(format!("Pkg:{p}")).or_insert_with(|| [path.clone(), vec![imp.spec.clone()]].concat());
-            }
-            let Some(g) = ts::resolve(&f, &imp.spec, &w.code) else { continue };
-            let gp = [path.clone(), vec![g.clone()]].concat();
-            let owner = w.file_comp.get(&g);
-            if let Some(o) = owner.filter(|o| *o != comp) {
-                out.entry(format!("Comp:{o}")).or_insert_with(|| gp.clone());
-            }
-            for p in prefixes.iter().filter(|p| g == **p || g.starts_with(&format!("{p}/"))) {
-                out.entry(format!("Path:{p}")).or_insert_with(|| gp.clone());
-            }
-            if owner.map(|o| o != comp && stop_at_managed).unwrap_or(false) {
+            let to = ts::resolve(&f, &imp.spec, &w.code);
+            out.push(ImportEdge { from: f.clone(), path: path.clone(), imp, to: to.clone() });
+            let Some(g) = to else { continue };
+            if w.file_comp.get(&g).map(|o| o != comp && stop_at_managed).unwrap_or(false) {
                 continue;
             }
             if seen.insert(g.clone()) {
-                q.push_back((g, gp));
+                q.push_back((g.clone(), [path.clone(), vec![g]].concat()));
             }
+        }
+    }
+    out
+}
+
+/// Dual `TComp`/`TPath` emission (+ `TPkg`) for everything reachable from a component's files, derived from `walk_imports`.
+pub fn observed_targets(w: &World, comp: &str, prefixes: &BTreeSet<String>, stop_at_managed: bool) -> BTreeMap<String, Vec<String>> {
+    let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for e in walk_imports(w, comp, stop_at_managed) {
+        if let Some(p) = ts::pkg_name(&e.imp.spec) {
+            out.entry(format!("Pkg:{p}")).or_insert_with(|| [e.path.clone(), vec![e.imp.spec.clone()]].concat());
+        }
+        let Some(g) = &e.to else { continue };
+        if let Some(o) = w.file_comp.get(g).filter(|o| *o != comp) {
+            out.entry(format!("Comp:{o}")).or_insert_with(|| e.via());
+        }
+        for p in prefixes.iter().filter(|p| g == *p || g.starts_with(&format!("{p}/"))) {
+            out.entry(format!("Path:{p}")).or_insert_with(|| e.via());
         }
     }
     out
@@ -480,13 +508,14 @@ pub fn check(w: &World, o: &Opts) -> Report {
                 }
             }
             Binding::Probe { comp, glob: g, pattern, expect, .. } => {
+                // Fail closed: a glob that matches no file (renamed target, or an invalid glob) is lost whatever `expect` is.
                 let m = glob(g);
-                let hits = w
-                    .files
-                    .iter()
-                    .filter(|f| m.is_match(f))
-                    .filter(|f| std::fs::read_to_string(w.root.join(f)).map(|t| t.contains(pattern.as_str())).unwrap_or(false))
-                    .count();
+                let matched: Vec<&String> = w.files.iter().filter(|f| m.is_match(f)).collect();
+                if matched.is_empty() {
+                    r.diags.push(Diag::new("AnchorLost", Sev::Err, comp.clone(), format!("probe `{pattern}` glob {g} matches no file (expected {expect})")));
+                    continue;
+                }
+                let hits = matched.iter().filter(|f| std::fs::read_to_string(w.root.join(f)).map(|t| t.contains(pattern.as_str())).unwrap_or(false)).count();
                 if (expect == "absent" && hits > 0) || (expect == "present" && hits == 0) {
                     r.diags.push(Diag::new("AnchorLost", Sev::Err, comp.clone(), format!("probe `{pattern}` expected {expect} in {g}")));
                 }
@@ -540,6 +569,7 @@ pub fn check(w: &World, o: &Opts) -> Report {
         let r = uf.find(s);
         set.map(|x| x.iter().any(|e| uf.find(e) == r)).unwrap_or(false)
     };
+    observed_visibility(w, &managed, &only, &exports, &mut uf, &mut r);
 
     // Law 3: forward soundness of bindings.
     let tag_owned = |c: &str, t: &str| w.design.comp(c).map(|x| x.tags.contains(t)).unwrap_or(false);
@@ -688,6 +718,83 @@ pub fn check(w: &World, o: &Opts) -> Report {
         }
     }
     finish(r)
+}
+
+/// An observed visibility breach keyed by (importer, owner, tag): the allowed set, declaring components, first observed path.
+struct Breach {
+    allowed: Vec<String>,
+    by: BTreeSet<String>,
+    path: Vec<String>,
+}
+
+/// Law 2.3 visibility on observed imports (`OnlyImporter`, KTD6). Each managed `c` walks its imports bounded at other
+/// managed components. A `Prot::Comp(p)` breaches when an edge lands in a file of `p`; a `Prot::Tag` breaches when an
+/// imported name (or any export, for `"*"` and `export *`) resolves through the union-find to a symbol bound by
+/// `Implements` to that Tag. A Tag with no `Implements` binding cannot be enforced in code.
+fn observed_visibility(
+    w: &World,
+    managed: &[&String],
+    only: &[(Prot, Vec<String>, String)],
+    exports: &BTreeMap<String, BTreeSet<String>>,
+    uf: &mut Uf,
+    r: &mut Report,
+) {
+    if only.is_empty() {
+        return;
+    }
+    let mut bound: BTreeMap<(String, String), BTreeSet<String>> = BTreeMap::new();
+    for (of, _, _) in only {
+        if let Prot::Tag { comp, tag } = of {
+            let cls: BTreeSet<String> = w
+                .bindings
+                .iter()
+                .filter_map(|b| match b {
+                    Binding::Implements { comp: c, tag: t, sym, .. } if c == comp && t == tag => Some(uf.find(sym)),
+                    _ => None,
+                })
+                .collect();
+            bound.insert((comp.clone(), tag.clone()), cls);
+        }
+    }
+    let mut hits: BTreeMap<(String, String, Option<String>), Breach> = BTreeMap::new();
+    for c in managed {
+        for e in walk_imports(w, c, true) {
+            let Some(g) = &e.to else { continue };
+            let Some(x) = w.file_comp.get(g).filter(|x| *x != *c) else { continue };
+            for (of, allowed, by) in only {
+                if allowed.contains(*c) {
+                    continue;
+                }
+                let tag = match of {
+                    Prot::Comp(p) if p == x => None,
+                    Prot::Tag { comp, tag } if comp == x => {
+                        let cls = &bound[&(comp.clone(), tag.clone())];
+                        let names = &e.imp.names;
+                        let star = e.imp.star || names.iter().any(|n| n == "*");
+                        let prefix = format!("{g}::");
+                        let hit = (star && exports.get(x).is_some_and(|s| s.iter().filter(|s| s.starts_with(&prefix)).any(|s| cls.contains(&uf.find(s)))))
+                            || names.iter().any(|n| cls.contains(&uf.find(&format!("{prefix}{n}"))));
+                        if !hit {
+                            continue;
+                        }
+                        Some(tag.clone())
+                    }
+                    _ => continue,
+                };
+                let k = hits.entry((c.to_string(), x.clone(), tag)).or_insert_with(|| Breach { allowed: allowed.clone(), by: BTreeSet::new(), path: e.via() });
+                k.by.insert(by.clone());
+            }
+        }
+    }
+    for ((c, x, tag), Breach { allowed, by, path }) in hits {
+        let what = tag.map(|t| format!("`{t}` of {x}")).unwrap_or_else(|| x.clone());
+        r.diags.push(Diag::new(
+            "VisibilityBreach",
+            Sev::Err,
+            c.clone(),
+            format!("{c} imports {what} ({}); only {allowed:?} may (declared in {})", path.join(" -> "), by.into_iter().collect::<Vec<_>>().join("+")),
+        ));
+    }
 }
 
 pub struct Symbols {
