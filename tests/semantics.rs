@@ -44,7 +44,9 @@ fn structure_groups_fences_and_multi_line_tags() {
     let d2 = Design::from_sources(&[("x.sigil", &src.replace("select 2;", "select 3;"))]);
     assert_ne!(d2.facets().nth(2).unwrap().key(), k);
     // nested group openers and unterminated fences are errors
-    assert!(codes(&Design::from_sources(&[("x.sigil", &src.replace("    Ops {\n", "    Ops {\n    Inner {\n"))])).contains(&"SIGIL_NESTED_TAG_GROUP".to_string()));
+    assert!(
+        codes(&Design::from_sources(&[("x.sigil", &src.replace("    Ops {\n", "    Ops {\n    Inner {\n"))])).contains(&"SIGIL_NESTED_TAG_GROUP".to_string())
+    );
     assert!(codes(&Design::from_sources(&[("x.sigil", &src.replace("      ```\n    }", "    }"))])).contains(&"SIGIL_UNCLOSED_LITERAL_BLOCK".to_string()));
 }
 

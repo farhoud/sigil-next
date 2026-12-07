@@ -66,7 +66,9 @@ fn exact_multiword_tags_survive_and_joining_lines_never_creates_a_reference() {
     let before = reference_names(&source, "C");
     let result = format_text("c.sigil", &source);
     let formatted = result.formatted_source.expect("formatted");
-    assert!(formatted.contains("search  results"));
+    // v2: canonical reflow — whitespace inside a definition or reference is normalized to one space.
+    assert!(formatted.contains("*search results*"));
+    assert!(!formatted.contains("search  results"));
     assert_eq!(reference_names(&formatted, "C"), before);
 }
 
@@ -123,7 +125,8 @@ fn an_unformattable_multiword_reference_suppresses_the_width_repair() {
     // v2: lone-unit width exemption (R14) — the lone overlong reference no longer raises a width diagnostic.
     assert_eq!(codes, Vec::<&str>::new());
     let result = format_document(&files, "c.sigil");
-    assert!(result.formatted_source.is_none());
+    // v2: lone-unit width exemption (R14) — the lone overlong reference is already laid out, so it formats unchanged instead of being refused.
+    assert_eq!(result.formatted_source.as_deref(), Some(source.as_str()));
     assert!(!result.changed);
 }
 

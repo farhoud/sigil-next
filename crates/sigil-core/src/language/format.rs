@@ -1,21 +1,28 @@
-//! The formatter: wrap prose to the formatting width without changing any
-//! facet, tag identity or embedded content. A faithful port of
-//! the TypeScript formatter it replaced.
+//! The formatter: reflow prose to the formatting width without changing any
+//! facet, tag identity or embedded content.
 //!
-//! A rewrap is accepted only when the formatted source parses and resolves to
+//! Modified for Sigil v2 (seam S4, KTD9): upstream wrapped each physical line
+//! on its own. Each prose paragraph is now laid out canonically by
+//! `v2::reflow`, and the meaning signature compares definition `raw` after
+//! whitespace normalization.
+//!
+//! A reflow is accepted only when the formatted source parses and resolves to
 //! the same meaning as the original, and formatting the output again returns
 //! the same bytes.
 use super::{
     conventions::CONVENTION_PARSE,
     diagnostics::{Location, diagnostic, order_diagnostics},
     fs::MemoryFs,
+    inline::is_source_whitespace,
     parse::{Facet, Span, line_index_at},
     resolve::{FacetPos, ResolvedWorkspace},
-    text::{PhysicalLine, SourceText, capture_source},
-    width::{PROSE_WIDTH, prose_content_width},
+    text::{SourceText, capture_source},
     workspace::{CONFIG_PATH, Workspace},
 };
-use crate::types::{Diagnostic, Severity};
+use crate::{
+    types::{Diagnostic, Severity},
+    v2::{identity::normalize_whitespace, reflow::reflow_facet},
+};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 
@@ -29,10 +36,6 @@ pub fn is_conventions_error(d: &Diagnostic) -> bool {
 
 /// A facet by component, section and unit index.
 type FacetKey = (usize, usize, usize);
-
-/// The spans that wrapping must not break, and the link destinations that the
-/// width count ignores.
-type Protected = (Vec<Span>, Vec<Span>);
 
 /// What formatting one source document produced.
 #[derive(Debug)]
@@ -121,6 +124,17 @@ fn format_resolved(
     before: &ResolvedWorkspace,
     index: usize,
 ) -> FormatResult {
+    format_pass(workspace, before, index, true)
+}
+
+/// One formatting pass. With `verify`, the accepted output is formatted again
+/// and must come back byte for byte.
+fn format_pass(
+    workspace: &Workspace,
+    before: &ResolvedWorkspace,
+    index: usize,
+    verify: bool,
+) -> FormatResult {
     let path = before.paths[index].clone();
     let document = &before.documents[index];
     let Some(source) = document.source.as_ref() else {
@@ -149,29 +163,17 @@ fn format_resolved(
                 .push(reference.range);
         }
     }
-    let mut protected: HashMap<FacetKey, Protected> = HashMap::new();
-    let mut prose_lines: HashMap<usize, FacetKey> = HashMap::new();
+    // Each paragraph, by its first physical line, with its last physical line.
+    let mut paragraphs: HashMap<usize, (FacetKey, usize)> = HashMap::new();
     let mut payload_lines: HashSet<usize> = HashSet::new();
     for (component_index, component) in document.components.iter().enumerate() {
         for (section_index, section) in component.sections.iter().enumerate() {
             for (unit_index, facet) in section.units.iter().enumerate() {
-                let key = (component_index, section_index, unit_index);
-                let mut spans: Vec<Span> = facet.definitions.iter().map(|d| d.range).collect();
-                spans.extend(facet.links.iter().map(|l| l.range));
-                if let Some(found) = reference_ranges.get(&(
-                    component_index,
-                    FacetPos {
-                        section: section_index,
-                        unit: unit_index,
-                    },
-                )) {
-                    spans.extend(found);
+                let mut lines = Vec::new();
+                mark_lines(source, facet.prose_range, |line| lines.push(line));
+                if let (Some(&first), Some(&last)) = (lines.first(), lines.last()) {
+                    paragraphs.insert(first, ((component_index, section_index, unit_index), last));
                 }
-                let destinations = facet.links.iter().map(|l| l.destination_range).collect();
-                protected.insert(key, (spans, destinations));
-                mark_lines(source, facet.prose_range, |line| {
-                    prose_lines.insert(line, key);
-                });
                 if let Some(payload) = &facet.payload {
                     mark_lines(source, payload.body_range, |line| {
                         payload_lines.insert(line);
@@ -183,38 +185,44 @@ fn format_resolved(
 
     let mut rendered = String::new();
     let mut blank = false;
-    for (line_index, line) in source.lines.iter().enumerate() {
+    let mut line_index = 0;
+    while line_index < source.lines.len() {
+        let line = &source.lines[line_index];
         let content = &source.text[line.start..line.content_end];
         let ending = &source.text[line.content_end..line.end];
         if payload_lines.contains(&line_index) {
             rendered.push_str(content);
             rendered.push_str(ending);
             blank = false;
-            continue;
-        }
-        if let Some(key) = prose_lines.get(&line_index) {
-            let (spans, destinations) = &protected[key];
-            let Some(wrapped) = wrap_line(source, line, spans, destinations) else {
+        } else if let Some(&((component, section, unit), last)) = paragraphs.get(&line_index) {
+            let facet = &document.components[component].sections[section].units[unit];
+            let references = reference_ranges
+                .get(&(component, FacetPos { section, unit }))
+                .map_or(&[][..], Vec::as_slice);
+            let Some(paragraph) = reflow_facet(source, facet, references) else {
                 let mut diagnostics = without_width(&before.diagnostics);
                 diagnostics.push(diagnostic(
                     "SIGIL_UNFORMATTABLE_LINE",
-                    "No safe whitespace wrapping preserves this prose line.",
-                    Location::at(&path, Some(Span::new(line.start, line.content_end).range())),
+                    "No safe whitespace layout preserves this prose paragraph.",
+                    Location::at(
+                        &path,
+                        Some(Span::new(line.start, source.lines[last].content_end).range()),
+                    ),
                 ));
                 return reject(diagnostics);
             };
-            rendered.push_str(&wrapped.join(if ending.is_empty() { "\n" } else { ending }));
-            rendered.push_str(ending);
+            rendered.push_str(&paragraph);
             blank = false;
+            line_index = last;
         } else {
             let trimmed = content.trim_end_matches([' ', '\t']);
-            if trimmed.is_empty() && blank {
-                continue;
+            if !(trimmed.is_empty() && blank) {
+                rendered.push_str(trimmed);
+                rendered.push_str(ending);
+                blank = trimmed.is_empty();
             }
-            rendered.push_str(trimmed);
-            rendered.push_str(ending);
-            blank = trimmed.is_empty();
         }
+        line_index += 1;
     }
     if rendered == source.text {
         return FormatResult {
@@ -234,28 +242,41 @@ fn format_resolved(
             && !is_conventions_error(d)
             && (d.file_path.as_deref() == Some(path.as_str()) || d.code != LINE_TOO_LONG)
     });
-    let unchanged_meaning =
-        after
-            .paths
-            .iter()
-            .position(|p| *p == path)
-            .is_some_and(|after_index| {
-                meaning_signature(before, index) == meaning_signature(&after, after_index)
-            });
+    let after_index = after.paths.iter().position(|p| *p == path);
+    let unchanged_meaning = after_index
+        .is_some_and(|i| meaning_signature(before, index) == meaning_signature(&after, i));
     if invalid || !unchanged_meaning {
-        let mut diagnostics = without_width(&before.diagnostics);
-        diagnostics.push(diagnostic(
-            "SIGIL_UNFORMATTABLE_LINE",
-            "Rewrapping would change structure or resolved source meaning.",
-            Location::at(&path, None),
-        ));
-        return reject(diagnostics);
+        return unformattable(
+            before,
+            &path,
+            "Reflowing would change structure or resolved source meaning.",
+        );
+    }
+    let stable = !verify
+        || after_index.is_some_and(|i| {
+            format_pass(&reformatted, &after, i, false)
+                .formatted_source
+                .as_deref()
+                == Some(rendered.as_str())
+        });
+    if !stable {
+        return unformattable(before, &path, "Reflowing this source is not stable.");
     }
     FormatResult {
-        changed: rendered != source.text,
+        changed: true,
         formatted_source: Some(rendered),
         diagnostics: without_conventions_error(&after.diagnostics),
     }
+}
+
+fn unformattable(before: &ResolvedWorkspace, path: &str, message: &str) -> FormatResult {
+    let mut diagnostics = without_width(&before.diagnostics);
+    diagnostics.push(diagnostic(
+        "SIGIL_UNFORMATTABLE_LINE",
+        message,
+        Location::at(path, None),
+    ));
+    reject(diagnostics)
 }
 
 /// Call `mark` with the index of every physical line a span touches.
@@ -265,97 +286,6 @@ fn mark_lines(source: &SourceText, span: Span, mut mark: impl FnMut(usize)) {
         mark(line);
         line += 1;
     }
-}
-
-fn safe_prose_line(text: &str) -> bool {
-    let content = text.trim_matches([' ', '\t']);
-    content != "}" && !content.ends_with('{') && !content.starts_with("```")
-}
-
-#[derive(Clone, Copy)]
-struct Choice {
-    end: usize,
-    next: Option<usize>,
-}
-
-/// Keep authored physical breaks; new breaks cannot join previously separate
-/// names. Returns the wrapped physical lines, or none when no whitespace
-/// breaking fits.
-fn wrap_line(
-    source: &SourceText,
-    line: &PhysicalLine,
-    protected_spans: &[Span],
-    destinations: &[Span],
-) -> Option<Vec<String>> {
-    let text = source.text[line.start..line.content_end].trim_end_matches([' ', '\t']);
-    let indent = text.len() - text.trim_start_matches([' ', '\t']).len();
-    let absolute = |from: usize, to: usize| Span::new(line.start + from, line.start + to);
-
-    // Whitespace runs after the indentation, outside every protected span.
-    let mut breaks: Vec<(usize, usize)> = Vec::new();
-    let bytes = text.as_bytes();
-    let mut at = indent;
-    while at < bytes.len() {
-        if bytes[at] == b' ' || bytes[at] == b'\t' {
-            let start = at;
-            while at < bytes.len() && (bytes[at] == b' ' || bytes[at] == b'\t') {
-                at += 1;
-            }
-            let run = absolute(start, at);
-            if !protected_spans
-                .iter()
-                .any(|p| run.start < p.end && p.start < run.end)
-            {
-                breaks.push((start, at));
-            }
-        } else {
-            at += 1;
-        }
-    }
-
-    let mut starts = vec![indent];
-    starts.extend(breaks.iter().map(|b| b.1));
-    let mut choices: HashMap<usize, Choice> = HashMap::new();
-    for &start in starts.iter().rev() {
-        let mut options: Vec<Choice> = Vec::new();
-        for &(break_start, break_end) in &breaks {
-            if break_start <= start {
-                continue;
-            }
-            if prose_content_width(source, absolute(start, break_start), destinations) > PROSE_WIDTH
-            {
-                break;
-            }
-            options.push(Choice {
-                end: break_start,
-                next: Some(break_end),
-            });
-        }
-        if prose_content_width(source, absolute(start, text.len()), destinations) <= PROSE_WIDTH {
-            options.push(Choice {
-                end: text.len(),
-                next: None,
-            });
-        }
-        let chosen = options.into_iter().rev().find(|option| {
-            safe_prose_line(&text[start..option.end])
-                && option.next.is_none_or(|next| choices.contains_key(&next))
-        });
-        if let Some(choice) = chosen {
-            choices.insert(start, choice);
-        }
-    }
-    if !choices.contains_key(&indent) {
-        return None;
-    }
-    let mut result = Vec::new();
-    let mut start = Some(indent);
-    while let Some(from) = start {
-        let choice = choices[&from];
-        result.push(format!("{}{}", &text[..indent], &text[from..choice.end]));
-        start = choice.next;
-    }
-    Some(result)
 }
 
 /// Everything formatting must keep, ignoring where it sits in the file.
@@ -448,7 +378,7 @@ fn facet_signature<'a>(
             let line = &source.lines[index];
             lines.push(
                 source.text[line.start..line.content_end]
-                    .trim_matches([' ', '\t'])
+                    .trim_matches(is_source_whitespace)
                     .to_owned(),
             );
         });
@@ -459,7 +389,7 @@ fn facet_signature<'a>(
         "prose": prose,
         "definitions": facet.definitions.iter().map(|d| json!({
             "name": d.name,
-            "raw": slice(d.range),
+            "raw": normalize_whitespace(&slice(d.range)),
         })).collect::<Vec<_>>(),
         "references": references.map(|r| json!({
             "name": r.name,
@@ -481,12 +411,12 @@ fn facet_signature<'a>(
     })
 }
 
-/// Replace every run of spaces and tabs with one space.
+/// Replace every run of source whitespace with one space.
 fn collapse_blanks(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut in_blank = false;
     for c in text.chars() {
-        if c == ' ' || c == '\t' {
+        if is_source_whitespace(c) {
             if !in_blank {
                 out.push(' ');
             }
@@ -497,4 +427,54 @@ fn collapse_blanks(text: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    //! The meaning check: what a reflow may change and what it may not.
+    use super::*;
+
+    const CONFIG: &str =
+        r#"{"sigilVersion":"0.9.0","workspace":{"name":"t"},"files":{"include":["**/*.sigil"]}}"#;
+
+    fn signature(body: &str) -> Value {
+        let mut files = MemoryFs::new();
+        files.insert(CONFIG_PATH, CONFIG);
+        files.insert(
+            "c.sigil",
+            format!(
+                "component C {{\ngoal {{\nOwn a responsibility.\n}}\ninterface {{\n{body}\n}}\n}}"
+            ),
+        );
+        let workspace = Workspace::load_with(&files).unwrap();
+        let resolved = ResolvedWorkspace::from(&workspace);
+        meaning_signature(&resolved, 0)
+    }
+
+    #[test]
+    fn a_healed_definition_and_moved_breaks_keep_the_meaning() {
+        let original = signature("A *search\n  results* is\nfound by search  results.");
+        let healed = signature("A *search results* is found\nby search results.");
+        assert_eq!(original, healed);
+    }
+
+    #[test]
+    fn a_changed_link_changes_the_meaning() {
+        let original = signature("See [a  label](./x.md) now.");
+        assert_ne!(original, signature("See [a label](./x.md) now."));
+        assert_ne!(original, signature("See [a  label](./y.md) now."));
+    }
+
+    #[test]
+    fn a_changed_reference_or_definition_changes_the_meaning() {
+        let original = signature("A *search results* is found by search results.");
+        assert_ne!(
+            original,
+            signature("A *search result* is found by search results.")
+        );
+        assert_ne!(
+            original,
+            signature("A *search results* is found by search.")
+        );
+    }
 }
