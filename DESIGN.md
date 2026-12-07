@@ -16,7 +16,7 @@ Empirical validation against the real 7-file `slotted` design showed that ~9% of
 
 1. **Day-1 Brownfield Comprehension (`sigil map` + `sigil ratchet`):** Delivers immediate architectural X-Ray (inputs, outputs, dependency SCCs, fan-in/out) and a one-way coupling/export ratchet in seconds with **zero `.sigil` files and zero LLM calls**.
 2. **Human → Machine (Greenfield Blueprint):** Humans write readable domain intent, constraints, cases, and rationale in Sigil `.sigil` files (Sigil 0.9.0 grammar with v2 tag-resolution and formatting semantics) — even **before any code exists** — and verify architectural boundaries deterministically.
-3. **Machine → Human (Explanation & Human Ownership):** When an agent writes or edits code, a single-shot `sigil sync` updates compiled intent/bindings, executable tests prove linked rules (`sigil test --`), and a **Risk-First `sigil brief`** surfaces spec erosion, blast radius, tag-linked `decisions`, and **≤3 human-answered Ownership Challenges**.
+3. **Machine → Human (Explanation & Human Ownership):** When an agent writes or edits code, a single-shot `sigil sync` updates compiled intent/bindings, executable tests prove linked rules (`sigil test --`), and a **Risk-First `sigil brief`** surfaces spec erosion, blast radius, tag-linked `decisions`, and human-answered Ownership Challenges (every blocking one in full, at most 3 of the rest).
 
 ### Hard Architectural Laws
 
@@ -41,7 +41,7 @@ flowchart LR
     B[".sigil/bindings/*.jsonl<br/>(Implements, TestedBy, Anchors, Probes)"] --> K
     T["sigil test -- <cmd>"] -->|Runner Output| P[".sigil/cache/proofs.json<br/>(dep_closure_hash)"]
     A[".sigil/answers/*.jsonl<br/>(TTY Human Ownership Answers)"] --> K
-    IR --> K["Deterministic Rust Kernel<br/>(9 Relations, Belnap Polarity, 18 Diags)"]
+    IR --> K["Deterministic Rust Kernel<br/>(9 Relations, Belnap Polarity, 18 Core + 2 Operational Diags)"]
     I --> K
     P --> K
     K --> CHK["sigil check [--gate --base <ref>]"]
@@ -53,7 +53,7 @@ flowchart LR
 When a component's configured `scope` matches zero files on disk (or `--design-only` is passed):
 - Only normative intent facts (`ir/*.jsonl` + `@import`-derived `uses`) enter the Rust kernel.
 - Catches `ForbiddenDependency` (transitive, including cross-component `Forbids { subject, target, declared_in }`), `ClosedWorldViolation`, `VisibilityBreach` (`OnlyImporter`), `DependencyCycle` (`Warn`, or `Err` if `Acyclic { over }` covers the cycle), `DanglingRef`, `AnchorLost`, `IrStale`, and `FactsHollowed` **before a single line of code is written**.
-- `check --design-only` prints exact rule counts (`rules: N open`) so paraphrased/unbound rules are never invisible.
+- `check --design-only` prints exact rule counts (`rules: N proven / N open / N unrun / N refuted / N conflict`; a rule with no bound test counts as `open`) so paraphrased/unbound rules are never invisible. Rule statuses are computed before the design-only return, so both `check` modes print the same line; the `LinkedTestUnrun`, `RuleRefuted` and `RuleConflict` diagnostics still emit only in full mode.
 
 ---
 
@@ -130,6 +130,7 @@ Lives inside upstream Sigil 0.9.0's sanctioned `"tools"` object (`sigil-config.m
 }
 ```
 
+- **Only Three Severity Switches:** `--gate`, `--strict` and the per-component `strict` setting are the only knobs that change severity. The config has no challenge- or erosion-specific toggles, and there is no flag that reads vocabulary `@import` as code dependency (§5).
 - **Three Enforcement Gears (`strict`):** `false` (warnings only), `"ratchet"` *(brownfield default — pre-existing debt frozen in `.sigil/ratchet.lock` produces 0 noise; any new unexplained export or undeclared import is `Err`)*, or `true` (strict).
 - **Exact `exports: "boundary"` Definition:** Checks only symbols exported from configured component entrypoints (`entry: [...]`, defaulting to `index.*` / `mod.rs` / `lib.rs` / `__init__.py` inside `scope`) **OR** imported by any file outside the component's scope. `"all"` (default) checks all public exports in `scope`.
 - **Nested Scope Resolution:** Matching globs rank deterministically by `(literal_prefix_segments DESC, wildcard_count ASC, pattern_len DESC)`; exact ties emit `ConfigAmbiguousScope (Err)`. Files outside all scopes are `Unmanaged`.
@@ -157,7 +158,7 @@ Lives inside upstream Sigil 0.9.0's sanctioned `"tools"` object (`sigil-config.m
 - **1 Sorted JSONL File Per Component + Content-Addressed Keys:**
   - `key = contract:group|~:sha8` (first **8 hex** of canonical SHA-256), `sha` = first **16 hex** of `SHA256(canon_prose + "\0" + fence_type + "\0" + dedented_payload + "\0" + referenced_import_providers)`.
 - **Conflict-Free Git Hygiene (Optional, VCS-Agnostic):** `sigil init` optionally writes `.gitattributes` entries (`merge=sigil` wired to `sigil merge-driver %O %A %B` + `linguist-generated=true` so PR diffs auto-collapse machine JSONL); emits `MergeDriverMissing (Warn)` in Git repos if `.gitattributes` references `merge=sigil` without local driver config.
-- **Concurrency:** Every `.sigil/` writer (`sync --pack`, `sync --apply`, `answer`, `ratchet`, `waive`) acquires one workspace OS advisory lock at `.sigil/cache/.write.lock` (`std::fs::File::try_lock`, 10s bounded wait, then operational exit code `2` "workspace busy" with zero writes); read-only commands (`check`, `brief`, `map`, `fmt --check`) stay lock-free.
+- **Concurrency:** Every `.sigil/` writer (`sync --pack`, `sync --apply`, `answer`, `ratchet`, `waive`) acquires one workspace OS advisory lock at `.sigil/cache/.write.lock` (`std::fs::File::try_lock`, polled every 50 ms, 10s bounded wait, then operational exit code `2` "workspace busy" with zero writes); read-only commands (`check`, `brief`, `map`, `fmt --check`) stay lock-free. The lock is taken inside each writer function (library callers are covered too), covers load, heal and write, and the lock file is never deleted. A writer that acquires it re-validates its handles, so concurrent changes come back as per-handle `PackStale`. State files (`ir`, `bindings`, `answers`, `ratchet.lock`, the config upsert, the pack file) are written through temp-file-plus-rename so lock-free readers never see a torn file. *(Advisory locks may be unreliable on some network file systems; keep the workspace on a local disk when several writers run.)*
 
 ### 4.1 `.sigil/ir/<Component>.jsonl` (1 Line Per Compiled Facet)
 
@@ -170,12 +171,14 @@ Lives inside upstream Sigil 0.9.0's sanctioned `"tools"` object (`sigil-config.m
 ```
 
 - **New First-Class Relational Facts (Validated on Whole 7-File `slotted`):**
-  - **`Forbids { subject, target, declared_in }`**, **`Allows { subject, target, declared_in }`**, **`ClosedDeps { subject, declared_in }`**, **`Acyclic { over: [Comp...], declared_in }`**, **`Kernel { comp, declared_in }`** *(shared-vocabulary/kernel exemption — any module may depend on a declared `Kernel` component without repeating `Allows` per module, eliminating Haiku's 3 baseline false positives)*, **`OnlyImporter { of: Tag { comp, tag } | Comp, allowed: [Comp...], declared_in }`**, and tag-granular **`Imports { comp, target: Tag { comp, tag } }`** *(distinct from vocabulary `@import` `uses`)*.
-- **Target Fabrication Gate (From Spike E):** `sigil sync --apply` and `sigil check` reject any `Target::Pkg(p)` or `Target::Path(p)` whose literal string `p` does not appear verbatim in that facet's own prose or the file's imports (prevents LLMs inventing crate/npm names from another file's stack paragraph).
+  - **`Forbids { subject, target, declared_in }`**, **`Allows { subject, target, declared_in }`**, **`ClosedDeps { subject, declared_in }`**, **`Acyclic { over: [Comp...], declared_in }`**, **`Kernel { comp, declared_in }`** *(shared-vocabulary/kernel exemption — any module may depend on a declared `Kernel` component without repeating `Allows` per module, eliminating Haiku's 3 baseline false positives)*, **`OnlyImporter { of: Tag { comp, tag } | Comp, allowed: [Comp...], declared_in }`**, and tag-granular **`Imports { subject, target: Tag { comp, tag } }`** *(distinct from vocabulary `@import` `uses`; `subject` is the importing component. An `Imports` fact also adds a component edge, subject to the tag's owner, to the design graph and counts as a declared dependency for closed-world, because importing a Tag's symbol is a code dependency on its owner)*.
+  - **Typed Targets:** `Target::Tag` is legal only inside `Imports`, and `Imports` accepts only a Tag target; `Forbids`, `Allows` and `Depends` reject Tag targets. `declared_in` is required on `ClosedDeps` and `Acyclic` (no serde default), so a pre-1B row is malformed rather than silently accepted.
+- **Target Fabrication Gate (From Spike E):** `sigil sync --apply` and `sigil check` reject any `Target::Pkg(p)` or `Target::Path(p)` whose literal string `p` does not appear verbatim in that facet's own evidence (`FabricatedTarget`; prevents LLMs inventing crate/npm names from another file's stack paragraph). Evidence is the facet's canonical prose, its fenced payload body and the file's `@import` lines, and nothing else; sibling facets never count. The matcher (`src/evidence.rs`, engine layer) is whole-token and case-sensitive. Backtick, quote, bracket, `,`, `;`, `!`, `?` and a trailing `.` or `:` end a token; `-`, `_`, `.`, `/`, `@` and an internal `:` stay inside (`@scope/pkg`, `node:fs`, `drizzle-orm`). Leading and trailing `*` are trimmed from a candidate token, so a package named inside Sigil's own `*tag*` markup (`*drizzle-orm*`) still matches. For `Path`, a leading `./` and a trailing `/`, `/*` or `/**` are ignored on both the target and the candidate token. A rejected row feeds no relation.
 - **Hollow-Facet & Reword-Hollow Defense:**
-  - Bare `"facts": []` is rejected (`MalformedStateRow` / `IrStale`). Zero-fact rows require a closed `"unformalized"` reason (`"background_prose" | "illustrative_case" | "non_import_ops"`).
+  - Every state folder (`ir`, `bindings`, `answers`) is validated as untrusted: a row that fails to parse or breaks a structural rule (16-hex `sha`, closed `unformalized` enum, `Probe.expect` is `present` or `absent`, `Anchor` lines satisfy `1 <= a <= b`, known answer `kind`, non-empty identifiers) is `MalformedStateRow` at `<folder>/<Comp>.jsonl:<line>` and feeds no relation. A row that parses but whose `sha` differs from its facet stays `IrStale`.
+  - Bare `"facts": []` is rejected (`MalformedStateRow`, not `IrStale`). Zero-fact rows require a closed `"unformalized"` reason (`"background_prose" | "illustrative_case" | "non_import_ops"`).
   - A **component-name mention gate** rejects `unformalized` on any `constraints` facet naming another declared component without emitting a relational fact. *(Known limit: cannot prevent trivial `Rule` laundering — only `TestedBy` promotes a rule to `Proven`.)*
-  - Under `--gate --base <ref>`, `FactsHollowed` detects **both** same-key downgrades (always `Err`, unwaivable) **and** component-level drops in relational/rule fact counts vs `--base` (`Warn` locally; `Err` under `--gate`, cleared only by a non-`STAMPED`, TTY-origin `DEFENDED`/`ACCEPTED-RISK` answer to `erosion:<Comp>` whose `code_fp` matches the 8-hex hash of `<Comp>`'s current sorted relational+rule fact set).
+  - With `--base <dir|ref>`, `FactsHollowed` detects **both** same-key downgrades (key unchanged, facts non-empty to empty: `Err` in every mode, never waivable, no answer reaches it) **and** component-level drops in relational/rule fact counts vs `--base`, whether the facts were reworded away or the paragraph was deleted (`Warn` locally; `Err` under `--gate`, cleared only by a non-`STAMPED`, TTY-origin `DEFENDED`/`ACCEPTED-RISK` answer to `erosion:<Comp>` whose `code_fp` matches the 8-hex hash of `<Comp>`'s current sorted relational+rule fact set). The fact set is every fact in the component's own validated live IR rows except `Exposes` and `Claim`. A component that already has an `IrStale`, `MalformedStateRow` or same-key `FactsHollowed` finding reports that finding first and raises no erosion finding. A component deleted from the design altogether is not checked for erosion. Any further change to the fact set changes `code_fp` and reopens the challenge. The finding message names `erosion:<Comp>` and `sigil answer`.
 - **Orphan GC:** Deleted facets in `ir/` are silently garbage-collected on `sigil sync --apply`.
 
 ### 4.2 `.sigil/bindings/<Component>.jsonl` (Symbols, Tests, Anchors, Probes & Waivers)
@@ -190,7 +193,8 @@ Lives inside upstream Sigil 0.9.0's sanctioned `"tools"` object (`sigil-config.m
 ```
 
 - **Binding Hash (`h`):** `Implements` and `ImplementsRule` store `h` (8-hex `norm_ast_hash` of the bound definition, with definition name masked) to enable 0-LLM AST-identical rename/move auto-heal. *(Limitation: a self-recursive function whose own name appears inside its body won't hash-match on rename and falls through cleanly to `sync --pack`.)*
-- **Fail-Closed `Probe` & `Anchor`:** `Probe { glob, pattern, expect: "present" | "absent" }` **fails closed (`AnchorLost`, Err)** if `glob` matches **0 files** (renaming `package.json` never silently disables a ban!). Agents supply integer `lines: [a, b]` for `Anchor`; Rust reads disk and computes `fp`.
+- **Test IDs Are Full Title Paths:** `TestedBy.test` is `file::<describe > ... > it>`, the `describe`/`it`/`test`/`suite` titles (and their `.only`/`.skip`/`.todo` forms) joined with ` > `. `test_exists` requires an **exact** match against the test-title index that the extractor builds on `FileFacts` from parsed test files, so the full path of a nested test matches and its bare leaf is `BrokenBinding`. A title that appears only in a comment or an unrelated string never counts. Titles are string literals or template literals without substitutions; `.each` and non-literal titles are not indexed yet (Phase 2 extractors fill the same shape).
+- **Fail-Closed `Probe` & `Anchor`:** `Probe { glob, pattern, expect: "present" | "absent" }` **fails closed (`AnchorLost`, Err)** if `glob` matches **0 files** (or is an invalid glob, which matches nothing), whatever `expect` says (renaming `package.json` never silently disables a ban!). Agents supply integer `lines: [a, b]` for `Anchor`; Rust reads disk and computes `fp`.
 
 ### 4.3 `.sigil/answers/<Component>.jsonl` (Human Ownership Challenge Ledger)
 
@@ -200,6 +204,7 @@ Lives inside upstream Sigil 0.9.0's sanctioned `"tools"` object (`sigil-config.m
 
 - **Schema:** Optional `"rule"` field links answers directly to Belnap `REFUTED` tombstones; `code_fp` is the combined `norm_ast_hash` of the rule's bound defs (tombstone expires automatically when the bound code changes; for unbound rules `code_fp` is constant and expires only on explicit human resolution).
 - **Typed Answers:** `DEFENDED`, `FIXED`, `ACCEPTED-RISK`, `REFUTED`. Answers `<40` chars or citing zero identifiers from the challenged lines are flagged **`STAMPED`** and do not clear `ChallengeOpen` under `--gate`. `sigil answer` requires a real TTY (`stdin.is_terminal()`).
+- **`erosion:<Comp>` Answers:** `sigil answer <Comp> erosion:<Comp> --kind DEFENDED|ACCEPTED-RISK --text ...` is accepted for a declared component, computes `code_fp` from the component's current rows, and **rejects text under 40 characters at write time** (seed answers keep their record-and-flag behavior). An optional `--base <dir|ref>` lets `answer` report the dropped-identifier citation check early; without it `STAMPED` for lack of a cited identifier cannot be known at write time and is still applied by `check --gate`. An erosion answer is `STAMPED` when it is under 40 characters or cites none of the rule IDs, tags, and target and component names of facts present in base and absent now. Only a TTY-origin `DEFENDED` or `ACCEPTED-RISK` answer with matching `code_fp` that is not `STAMPED` clears it under `--gate`.
 
 ---
 
@@ -207,12 +212,13 @@ Lives inside upstream Sigil 0.9.0's sanctioned `"tools"` object (`sigil-config.m
 
 > For the formal 6-object / 9-relation specification and exact Law 1–5 formulas, see [OLOG.md](./OLOG.md).
 
-`sigil-engine` runs a **~570–900 LOC pure Rust verifier** (validated at 567 LOC core in the spike):
+`sigil-engine` runs a **pure Rust verifier** (567 LOC core in the spike; `src/kernel.rs` is 966 LOC after 1B, with the challenge producer in `src/challenge.rs` and the fabrication matcher in `src/evidence.rs`):
 1. **Intra-component re-export union-find** merges same-component aliases (`comp(a) == comp(b)`) only; cross-component re-exports stay distinct.
 2. **Vocabulary vs Code Dependency Separation (Validated on Real `slotted`):**
    - `uses` (from Sigil `@import`) feeds **exclusion** (Law 2.1) and **cycles** (Law 2.4) only.
-   - `ClosedWorldViolation` (Law 2.2) and `VisibilityBreach` (Law 2.3) run strictly on explicit design `Depends` / `Imports { comp, tag }` facts + observed runtime `i_imports` (0 false positives on unmodified 7-file `slotted`!).
-   - `Kernel` components are implicitly allowed under `ClosedDeps` for every module.
+   - `ClosedWorldViolation` (Law 2.2) and `VisibilityBreach` (Law 2.3) run strictly on explicit design `Depends` / `Imports { subject, tag }` facts + observed runtime `i_imports` (0 false positives on unmodified 7-file `slotted`!). An `Imports` fact also adds a component edge (subject to the tag's owner) to the design graph and counts as a declared dependency.
+   - `Kernel` components are exempt as a closed-world target in both loops (design and runtime) for every module's `ClosedDeps`, and a `Kernel` target also counts as declared in the ratchet's "new undeclared runtime import" check (a `strict: "ratchet"` component importing a kernel component is not flagged).
+   - **Observed `OnlyImporter` enforcement:** the runtime import walk also yields import edges. For `OnlyImporter { of: Comp(p) }`, a managed component outside `allowed` whose bounded walk reaches a file of `p` is a `VisibilityBreach`. For `OnlyImporter { of: Tag { comp, tag } }`, an edge into a file of `comp` breaches when an imported name resolves, through the intra-component union-find, to a symbol bound by `Implements` to that Tag (a `*` import or star edge breaches when any export of the file is in the bound class). The walk stops at other managed components, so a caller of an allowed importer is not flagged. A Tag with no `Implements` binding cannot be enforced in code and shows only as `ObligationUnbindable`.
 3. **Dual `TComp`/`TPath` BFS Closure:** `i_imports_tr` traverses managed components and demand-reached unmanaged local files, emitting both `TComp(c)` and matching `TPath(prefix)` so `TPath` bans survive unmanaged→managed promotion.
 4. **Belnap 2-Bit Polarity `(t, f)` per Rule:**
    - `LinkedTestUnrun` if any linked test is absent from fresh `proofs.json` (never `Proven`).
@@ -223,6 +229,8 @@ Lives inside upstream Sigil 0.9.0's sanctioned `"tools"` object (`sigil-config.m
 
 ### Complete Diagnostic Inventory (18 Kernel/Store Diagnostics + Upstream `SIGIL_*` Passthrough)
 
+**Phase 1 gate: 20 diagnostics, each proven by a test that triggers it** (the 18 core diagnostics below plus the operational `ConfigAmbiguousScope` and `PackStale`). `MergeDriverMissing` and `AmbiguousTestMatch` are not in the gate (Phase 3 and Phase 2). `check` text output ends with a `summary:` line and a separate `rules: N proven / N open / N unrun / N refuted / N conflict` line in both modes; `check --json` adds `rule_counts` beside `diags` and `rules`.
+
 | Diagnostic | Default / `--strict` or `--gate` | Trigger |
 |---|---|---|
 | `ForbiddenDependency` | Err / Err | Design `d_dep⁺ ∩ forbids` or runtime `i_imp⁺ ∩ forbids` (`TComp`/`TPath`/`TPkg`) |
@@ -232,16 +240,16 @@ Lives inside upstream Sigil 0.9.0's sanctioned `"tools"` object (`sigil-config.m
 | `DanglingRef` | Err / Err | Reference to nonexistent `Comp` or nonexistent `decisions` group in `Waives` |
 | `IrStale` | Err / Err | Compiled facet `sha` mismatches `ir/*.jsonl` |
 | `MalformedStateRow` | Err / Err | Invalid/bare `facts:[]` or schema-corrupt row in `.sigil/{ir,bindings,answers}/*.jsonl` (untrusted validation) |
-| `FactsHollowed` | Warn / Err (`--gate`) | Same-key downgrade OR component fact-count drop vs `--base`, or `constraints` naming a component left `unformalized` |
-| `FabricatedTarget` | Err / Err | `Pkg`/`Path` literal in `ir/` not present in that facet's own prose or file imports |
-| `BrokenBinding` | Err / Err | Bound `Sym` missing from `i_exports`/`i_defines`, or `TestedBy` missing on disk |
+| `FactsHollowed` | Warn / Err (`--gate`) | Component fact-count drop vs `--base` (`erosion:<Comp>`), or `constraints` naming a component left `unformalized`. A same-key downgrade is `Err` in every mode and never waivable |
+| `FabricatedTarget` | Err / Err | `Pkg`/`Path` literal in `ir/` not present in that facet's own prose, fence body or file `@import` lines |
+| `BrokenBinding` | Err / Err | Bound `Sym` missing from `i_exports`/`i_defines`, or `TestedBy` not an exact title path in the test index of an existing file |
 | `ObligationUnbindable` | Warn / Warn | Managed component `Exposes(tag)` has no `Implements` binding yet (owner question, never false `Err`) |
 | `AnchorLost` | Err / Err | `Anchor` fingerprint drifted or `Probe` failed (**fail-closed** if glob matches 0 files) |
 | `UnexplainedExport` | Warn / Err (`ratchet` new / `strict`) | Managed export not covered by active `Claim`, `Waives`, `exclude`, or `ratchet.lock` |
 | `WaiverObsolete` | Warn / Warn | Frozen `ratchet.lock` export/import no longer exists (prune via `sigil ratchet --tighten`) |
 | `RuleConflict` / `RuleRefuted` | Err / Err | Linked test failed, durable `REFUTED` tombstone, or Belnap `(1,1)` conflict |
 | `LinkedTestUnrun` | Warn / Err (`--gate`) | Rule has valid `TestedBy` link(s) not present in fresh `proofs.json` |
-| `ChallengeOpen` | Surface / Err (`--gate` seeds) | Unanswered/STAMPED Ownership Challenge |
+| `ChallengeOpen` | Surface / Err (`--gate` seeds) | Unanswered/STAMPED Ownership Challenge on a swallowed `catch` inside a rule-bound symbol (the component-level `erosion:<Comp>` challenge surfaces as `FactsHollowed`, not a second finding) |
 | `ConfigAmbiguousScope` / `PackStale` / `MergeDriverMissing` / `AmbiguousTestMatch` | Operational | Scope tie (`Err`), TOCTOU stale handle (`sync --apply`), missing git driver (`Warn`), ambiguous test runner match (`Warn`, fails closed) |
 
 *(Plus exact upstream `SIGIL_*` static-semantics errors passthrough from the Sigil 0.9.0 parser.)*
@@ -261,24 +269,26 @@ Lives inside upstream Sigil 0.9.0's sanctioned `"tools"` object (`sigil-config.m
 
 ### 6.3 Single-Shot `sigil sync` + Deterministic Auto-Heal (Validated by Spike E)
 - **Empirical Baseline (Spike E, N=1 on 7-file `slotted`):** Both frontier (`claude-opus-5-5`) and small (`claude-haiku-5-5`) models converged **170/170 facets in 3 apply rounds with 0 retries and 0 rejections** using a 37-line skill (`97.1%` / `85.3%` relational recall; `3/3` injected bugs caught; ~270s / ~215s wall time).
-- **Clear Pack Header (Fix E1):** Prints `sigil sync pack <id> | this pack: N handles | healed H | after this pack: M remaining` (emits `DONE` only when `N == 0`).
-- **Per-Item Atomic Apply:** Acquires lockfile, validates per-handle TOCTOU snapshots (per-symbol hash for binds, `sha` for facets), commits fresh handles, and returns only stale handles in `"retry"`.
+- **Clear Pack Header (Fix E1):** Prints `sigil sync pack <id> | this pack: N handles | healed H | after this pack: M remaining` (emits `DONE` on its own line only when `N == 0`).
+- **Per-Item Atomic Apply:** Acquires the workspace write lock (§4), validates per-handle TOCTOU snapshots (per-symbol hash for binds, `sha` for facets), commits fresh handles, and returns only stale handles in `"retry"`. A bind handle's snapshot hashes the sorted `(symbol, definition hash)` pairs of its candidate set recomputed from the current tree, so editing the bound symbol, adding or removing a candidate makes the handle `PackStale`, while editing an unrelated symbol in the same file does not.
 
 ### 6.4 Ownership Challenge & Risk-First `sigil brief`
 `sigil brief` emits four zero-score sections:
 1. **Line-1 Spec-Erosion Red Box** *(Diff Mode `--base <ref|dir>`, only shown when non-zero):* Rules/Forbids dropped · Facets hollowed · `Allows`/`OnlyImporter` widened · New `Waives` / `ratchet.lock` growth / `exclude` additions · Linked tests unrun · `STAMPED` answers.
-2. **Blast-Radius Hotspots & ≤3 Ownership Challenges:**
+2. **Blast-Radius Hotspots & Ownership Challenges (all blocking in full; ≤3 others):**
    - Reverse import/call-graph blast radius.
-   - **Demoted `catch_swallow` (Spike B: 0/19 real concerns):** Non-rethrowing `catch` is **Info** by default — promoted to a blocking Ownership Challenge (`ChallengeOpen` Err under `--gate`) **only** on symbols bound to an active `Rule` (via `ImplementsRule` or via `Implements` for a tag referenced by an active `Rule`). `sigil brief` always lists **all** blocking challenges in full (including `erosion:<Comp>`); the ≤3 cap applies only to non-blocking challenges.
+   - **Demoted `catch_swallow` (Spike B: 0/19 real concerns):** Non-rethrowing `catch` is **Info** by default, in `check`, `check --gate` and `brief` — promoted to a blocking Ownership Challenge (`ChallengeOpen` Err under `--gate`) **only** inside symbols bound to an active `Rule`: directly by `ImplementsRule`, or by `Implements` of a Tag that is defined or referenced in the facet holding that active `Rule` (the agent-written `Rule.tag` field is ignored, since it is unvalidated). A swallowed `catch` outside such a symbol never blocks.
+   - **Blocking challenges are listed in full and first.** `sigil brief` prints `## Ownership challenges (N blocking, shown in full; others <=3)`; each blocking challenge (a rule-bound seed, or an `erosion:<Comp>` that is open or only `STAMPED`) carries a `[blocking]` marker and is never capped. Only non-blocking challenges (answered ones and non-rule-bound catches) share the three-line cap. `brief` runs `check` with its own `--base` (directory or git ref), so `erosion:<Comp>` appears only when a base is given.
 3. **Tag-Linked Rationale Context (`decisions`):** Only `decisions` facets sharing a Tag or Group with touched facets/symbols.
-4. **Raw Verification Summary:** Exact error/warn/info counts, **visible `rules: proven / open / unrun / refuted / conflict` counts**, Rule-to-facet ratio, ratchet/waiver counts, zero composite scores.
+4. **Raw Verification Summary:** Exact error/warn/info counts, **visible rule counts (`rules proven N / open N / unrun N / refuted N / conflict N`; rules with no bound test count as `open`)**, Rule-to-facet ratio, ratchet/waiver counts, zero composite scores.
 
 ---
 
 ## 7. CLI Surface, Packaging & Skills (v0.1)
 
 - **Single binary `sigil`** (2-crate Rust workspace: pure frontend `crates/sigil-core` + CLI/engine `sigil`; zero `egglog`, zero API keys/HTTP client):
-  `init`, `fmt [--check]`, `map`, `ratchet`, `check`, `sync`, `test --`, `brief`, `answer`, `waive`, `merge-driver`.
+  `init`, `fmt [--check]`, `map`, `ratchet`, `check`, `sync`, `test --`, `brief`, `answer`, `waive`, `merge-driver`. Implemented through Phase 1B: `map`, `ratchet`, `check`, `sync`, `brief`, `answer`, `fmt`.
+- **Exit codes:** `check` exits `1` when any `Err` diagnostic exists; `sync --apply` exits `1` on any rejected or stale handle; operational failures (usage errors, `--gate` without `--base`, "workspace busy" after the 10 s write-lock wait) exit `2`. `answer` takes `<Comp> <challenge> --kind ... [--text ...] [--base <dir|ref>]`.
 - **2 flat `<80`-line skills** (`skills/sigil-author.md`, `skills/sigil-review.md`):
   - Explicitly forbid reading/editing `.sigil/*` and forbid agents from answering human challenges.
   - Document `Kernel`, `Target::Tag`, `Pkg`/`Path` literal-prose rule, `this pack / after this pack` loop termination, and emitting `Rule` **only** for test-assertable constraints (preventing paraphrase `Rule` inflation).
@@ -304,7 +314,7 @@ To keep v0.1 lean and prevent scope creep, these 6 subsystems were empirically t
 
 1. **Phase 1 — Split into Two Ordered Sub-Plans (Planned under `docs/plans/`):**
    - **Sub-plan 1A — Frontend ([2026-12-07-1452-feat-sigil-core-frontend-plan.md](./docs/plans/2026-12-07-1452-feat-sigil-core-frontend-plan.md)):** Vendor upstream Apache-2.0 `packages/core` as `crates/sigil-core/` with isolated `src/v2/` tokenizer/matcher/canonical-reflow formatter (`sigil fmt [--check]`), replace `src/design.rs`/config boilerplate via adapter, pass pinned `slotted` ref-diff gate + negative corpus + `fmt`→0 `IrStale` + all 11 spike tests with re-baselined `slotted` shas.
-   - **Sub-plan 1B — Engine Amendments ([2026-12-07-1501-feat-sigil-engine-amendments-plan.md](./docs/plans/2026-12-07-1501-feat-sigil-engine-amendments-plan.md)):** Apply `VALIDATION_REPORT.md` amendments #1–#8 + Spike E fixes E1–E5 (E6–E7 in Phase 4) + `FactsHollowed` TTY `erosion:<Comp>` escape hatch + rule-bound-only `catch_swallow` + workspace lockfile (`.sigil/cache/.write.lock`, 10s wait → exit 2) + per-symbol bind TOCTOU + `literal_uses`/substring `test_exists`/clippy cleanup. Gate: 20 tested Phase 1 diagnostics (18 core + `ConfigAmbiguousScope`, `PackStale`) + clippy clean. *(`Extractor` trait deferred to Phase 2.)*
+   - **Sub-plan 1B — Engine Amendments ([2026-12-07-1501-feat-sigil-engine-amendments-plan.md](./docs/plans/2026-12-07-1501-feat-sigil-engine-amendments-plan.md)):** Apply `VALIDATION_REPORT.md` amendments #1–#8 + Spike E fixes E1–E5 (E6–E7 in Phase 4) + `FactsHollowed` TTY `erosion:<Comp>` escape hatch + rule-bound-only `catch_swallow` + workspace lockfile (`.sigil/cache/.write.lock`, 10s wait → exit 2) + per-symbol bind TOCTOU + removal of the spike's vocabulary-as-code toggle and substring `test_exists` + clippy cleanup. Gate: 20 tested Phase 1 diagnostics (18 core + `ConfigAmbiguousScope`, `PackStale`) + clippy clean. **Implemented 2026-12-07** (see [PROGRESS.md](./PROGRESS.md)). *(`Extractor` trait deferred to Phase 2.)*
 2. **Phase 2 — Multi-Language Extractors & Test Runner Wrapper:**
    - Complete TS extractor (`tsconfig` paths, `Class.method` SymIds, `export =`, dynamic `import()`); add Rust (`Cargo.toml`, `#[cfg(test)]`, `mod` visibility, stdlib trait filter) and Python (`pyproject.toml`, `__all__`, `if TYPE_CHECKING:`) extractors + two-stage racily-clean `ast.json`.
    - Implement `sigil test -- <cmd>` (JUnit XML, `cargo nextest` JSON, `pytest` JSON, Vitest/Jest JSON) + dual-key `TestId` index.
