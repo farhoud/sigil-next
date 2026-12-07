@@ -46,14 +46,8 @@ fn test_whole_slotted_greenfield() {
         assert!(c.of(code).is_empty(), "baseline must not fire {code}: {:?}", c.of(code));
     }
     assert_eq!(c.code, 0);
-    // Spec-literal Law 2.2/2.3 (treat @import vocabulary as code imports) false-positives on the REAL design.
-    let lit = base.check(&["--design-only", "--literal-uses"]);
-    println!(
-        "literal-uses false positives on real slotted: VisibilityBreach={} ClosedWorldViolation={}",
-        lit.of("VisibilityBreach").len(),
-        lit.of("ClosedWorldViolation").len()
-    );
-    assert!(!lit.of("VisibilityBreach").is_empty() && !lit.of("ClosedWorldViolation").is_empty());
+    // AE1: the vocabulary `@import`s of the real design are not code dependencies, so nothing at all is reported
+    assert_eq!(c.all(), vec![], "real slotted design must check clean in design-only mode");
 
     // (a) injected Rooms -> Calendar -> Booking
     let a = compiled("t1-a");

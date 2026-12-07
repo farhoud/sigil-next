@@ -227,7 +227,9 @@ pub fn slotted_golden(comp: &str, contract: &str, prose: &str) -> Option<Value> 
         ],
         // Injection helpers used by the integration tests.
         ("Booking", "interface") if p("Booking authorizes against the signed-in user of Identity") => vec![dep("Booking", "Identity")],
-        ("Calendar", "interface") if p("Calendar reaches the archive mutation through the transactional entry of Rooms") => vec![dep("Calendar", "Rooms")],
+        ("Calendar", "interface") if p("Calendar reaches the archive mutation through the transactional entry of Rooms") => {
+            vec![dep("Calendar", "Rooms"), json!({"Imports": {"subject": "Calendar", "target": {"Tag": {"comp": "Rooms", "tag": "transactional entry"}}}})]
+        }
         _ => return None,
     };
     Some(json!(v))

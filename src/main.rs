@@ -56,13 +56,7 @@ fn main() {
         }
         "check" => {
             let w = kernel::World::load(&root).unwrap_or_else(|e| die(&e));
-            let o = kernel::Opts {
-                design_only: a.flag("--design-only"),
-                strict: a.flag("--strict"),
-                gate: a.flag("--gate"),
-                base: a.val("--base"),
-                literal_uses: a.flag("--literal-uses"),
-            };
+            let o = kernel::Opts { design_only: a.flag("--design-only"), strict: a.flag("--strict"), gate: a.flag("--gate"), base: a.val("--base") };
             if o.gate && o.base.is_none() {
                 die("--gate requires --base <dir-or-ref>");
             }

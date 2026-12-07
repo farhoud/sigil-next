@@ -310,3 +310,169 @@ fn apply_rejects_a_fabricated_handle_and_commits_the_others() {
     );
     assert_eq!(r["committed"], json!([bad]), "{r}");
 }
+
+// ---- U3: vocabulary `@import` is not a code dependency; `Kernel` exemption; explicit `Imports` ----
+
+const TAG: &str = "transactional entry";
+
+fn vocab_design() -> [(&'static str, String); 4] {
+    let comp = |name: &str, imports: &str, iface: &str, uses: &str| {
+        let l = name.to_lowercase();
+        format!(
+            "{imports}component {name} {{\n  goal {{\n    {name} keeps its own state.\n  }}\n  constraints {{\n    {name} keeps one *{l} rule*.{uses}\n  }}\n  interface {{\n    {iface}\n  }}\n}}\n"
+        )
+    };
+    [
+        ("core.sigil", comp("Core", "", "Core offers a *clock* to all.", "")),
+        ("rooms.sigil", comp("Rooms", "", &format!("Rooms offers a *{TAG}* for edits."), "")),
+        (
+            "booking.sigil",
+            comp(
+                "Booking",
+                &format!("@rooms.sigil from Rooms import {{ {TAG} }}\n@core.sigil from Core import {{ clock }}\n"),
+                "Booking offers a *booking request* to renters.",
+                &format!("\n    It mentions the {TAG}\n    and the clock."),
+            ),
+        ),
+        (
+            "calendar.sigil",
+            comp(
+                "Calendar",
+                &format!("@rooms.sigil from Rooms import {{ {TAG} }}\n@core.sigil from Core import {{ clock }}\n"),
+                "Calendar offers a *slot* to renters.",
+                &format!("\n    It mentions the {TAG}\n    and the clock."),
+            ),
+        ),
+    ]
+}
+
+fn vocab_golden(comp: &str, contract: &str, _prose: &str) -> Option<Value> {
+    (contract == "constraints").then(|| json!([{"Rule": {"id": format!("r_{}", comp.to_lowercase()), "tag": "x", "summary": "x"}}]))
+}
+
+/// A four-component design whose Booking and Calendar import Rooms' Tag and Core's vocabulary through `@import` only.
+fn vocab(tag: &str) -> Ws {
+    static TEMPLATE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    let t = TEMPLATE.get_or_init(|| {
+        let ws = empty_ws("vocab-template", "vocab");
+        for (f, text) in vocab_design() {
+            ws.write(f, &text);
+        }
+        let st = ws.compile(&vocab_golden, &|_, _, _| None);
+        assert_eq!(st.fallbacks, 0, "{st:?}");
+        ws.root
+    });
+    let root = std::env::temp_dir().join(format!("sigil-spike-{}-vocab-{tag}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    copy_dir(t, &root);
+    Ws { root }
+}
+
+/// Append facts to a component's constraints row.
+fn add(ws: &Ws, comp: &str, extra: Vec<Value>) {
+    tamper(ws, comp, &format!("r_{}", comp.to_lowercase()), &|v| v["facts"].as_array_mut().unwrap().extend(extra.clone()));
+}
+
+fn imports_tag(subject: &str, comp: &str, tag: &str) -> Value {
+    json!({"Imports": {"subject": subject, "target": {"Tag": {"comp": comp, "tag": tag}}}})
+}
+
+fn only_importer(allowed: &[&str]) -> Value {
+    json!({"OnlyImporter": {"of": {"Tag": {"comp": "Rooms", "tag": TAG}}, "allowed": allowed, "declared_in": "Rooms"}})
+}
+
+fn closed(subject: &str) -> Value {
+    json!({"ClosedDeps": {"subject": subject, "declared_in": subject}})
+}
+
+#[test]
+fn vocabulary_import_alone_is_never_closed_world_or_visibility() {
+    let ws = vocab("vocab-only");
+    // Booking is closed with an empty allowed set and the Tag is protected for Booking only; Calendar imports it for vocabulary
+    add(&ws, "Booking", vec![closed("Booking")]);
+    add(&ws, "Rooms", vec![only_importer(&["Booking"])]);
+    let c = ws.check(&["--design-only"]);
+    assert!(c.of("ClosedWorldViolation").is_empty(), "{:?}", c.all());
+    assert!(c.of("VisibilityBreach").is_empty(), "{:?}", c.all());
+    assert!(c.errs_excluding_lint().is_empty(), "{:?}", c.errs_excluding_lint());
+}
+
+#[test]
+fn vocabulary_import_still_feeds_exclusion_and_cycles() {
+    let ws = vocab("vocab-exclusion");
+    // Booking `@import`s Rooms: `Forbids` is reached through the vocabulary edge, and a design `Depends` back closes a cycle
+    add(&ws, "Booking", vec![forbids(json!({"Comp": "Rooms"}))]);
+    add(&ws, "Rooms", vec![json!({"Depends": {"subject": "Rooms", "target": {"Comp": "Booking"}}})]);
+    let c = ws.check(&["--design-only"]);
+    let fd = c.of("ForbiddenDependency");
+    assert!(fd.iter().any(|d| d.1 == "Booking" && d.2.starts_with("Booking -> Rooms")), "{:?}", c.all());
+    let cy = c.of("DependencyCycle");
+    assert!(cy.iter().any(|d| d.1 == "Booking,Rooms"), "{:?}", c.all());
+    assert!(c.of("ClosedWorldViolation").is_empty() && c.of("VisibilityBreach").is_empty(), "{:?}", c.all());
+}
+
+#[test]
+fn explicit_imports_of_a_protected_tag_breach_only_for_the_unallowed_importer() {
+    let ws = vocab("imports-visibility");
+    add(&ws, "Rooms", vec![only_importer(&["Booking"])]);
+    add(&ws, "Booking", vec![imports_tag("Booking", "Rooms", TAG)]);
+    let c = ws.check(&["--design-only"]);
+    assert!(c.of("VisibilityBreach").is_empty(), "Booking is allowed: {:?}", c.all());
+    add(&ws, "Calendar", vec![imports_tag("Calendar", "Rooms", TAG)]);
+    let c = ws.check(&["--design-only"]);
+    let vb = c.of("VisibilityBreach");
+    assert_eq!(vb.len(), 1, "{:?}", c.all());
+    assert!(vb[0].0 == "Err" && vb[0].1 == "Calendar" && vb[0].2.contains(TAG) && vb[0].2.contains("Rooms"), "{vb:?}");
+    assert_eq!(c.code, 1);
+}
+
+#[test]
+fn explicit_imports_add_an_exclusion_path_and_count_for_closed_world() {
+    let ws = vocab("imports-edge");
+    // Booking has no `@import` of Calendar, so the only Booking -> Calendar edge is the explicit `Imports` fact
+    let c = ws.check(&["--design-only"]);
+    assert!(c.of("ForbiddenDependency").is_empty() && c.of("ClosedWorldViolation").is_empty(), "{:?}", c.all());
+    add(&ws, "Booking", vec![forbids(json!({"Comp": "Calendar"})), closed("Booking"), imports_tag("Booking", "Calendar", "slot")]);
+    let c = ws.check(&["--design-only"]);
+    let fd = c.of("ForbiddenDependency");
+    assert!(fd.iter().any(|d| d.1 == "Booking" && d.2.starts_with("Booking -> Calendar")), "{:?}", c.all());
+    let cw = c.of("ClosedWorldViolation");
+    assert_eq!(cw.len(), 1, "{:?}", c.all());
+    assert!(cw[0].1 == "Booking" && cw[0].2.contains("Booking -> Calendar"), "{cw:?}");
+}
+
+#[test]
+fn a_kernel_component_is_exempt_from_every_closed_deps() {
+    let ws = vocab("kernel-design");
+    add(&ws, "Booking", vec![closed("Booking"), json!({"Depends": {"subject": "Booking", "target": {"Comp": "Core"}}})]);
+    let cw = |ws: &Ws| ws.check(&["--design-only"]).of("ClosedWorldViolation");
+    assert_eq!(cw(&ws).len(), 1, "without Kernel the dependency is outside the closed set");
+    let kernel = json!({"Kernel": {"comp": "Core", "declared_in": "Core"}});
+    add(&ws, "Core", vec![kernel.clone()]);
+    let c = ws.check(&["--design-only"]);
+    assert!(c.of("ClosedWorldViolation").is_empty(), "{:?}", c.all());
+    // removing the Kernel fact brings the violation back
+    tamper(&ws, "Core", "r_core", &|v| v["facts"].as_array_mut().unwrap().retain(|f| f != &kernel));
+    assert_eq!(cw(&ws).len(), 1);
+}
+
+#[test]
+fn a_kernel_component_is_exempt_at_runtime_and_in_the_ratchet_check() {
+    let ws = vocab("kernel-runtime");
+    ws.write("src/booking/b.ts", "import { tick } from \"../core/c\";\nexport function book() { return tick(); }\n");
+    ws.write("src/core/c.ts", "export function tick() { return 1; }\n");
+    ws.config_components(json!({"Booking": {"scope": ["src/booking/**"], "strict": "ratchet"}, "Core": {"scope": ["src/core/**"]}}));
+    let runtime = |ws: &Ws| -> Vec<String> { ws.check(&[]).of("ClosedWorldViolation").into_iter().map(|d| d.2).collect() };
+    // ratchet branch: the vocabulary `@import` of Core is not a declared dependency, so the runtime import is new
+    let before = runtime(&ws);
+    assert!(before.iter().any(|m| m.contains("new undeclared runtime import Booking -> Core")), "{before:?}");
+    let kernel = json!({"Kernel": {"comp": "Core", "declared_in": "Core"}});
+    add(&ws, "Core", vec![kernel.clone()]);
+    assert!(runtime(&ws).is_empty(), "{:?}", runtime(&ws));
+    // closed-world branch: a `ClosedDeps` module importing the Kernel at runtime
+    add(&ws, "Booking", vec![closed("Booking")]);
+    assert!(runtime(&ws).is_empty(), "{:?}", runtime(&ws));
+    tamper(&ws, "Core", "r_core", &|v| v["facts"].as_array_mut().unwrap().retain(|f| f != &kernel));
+    let m = runtime(&ws);
+    assert!(m.iter().any(|m| m.contains("runtime import Booking -> Core outside allowed set")), "{m:?}");
+}

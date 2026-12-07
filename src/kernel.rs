@@ -14,8 +14,6 @@ pub struct Opts {
     pub strict: bool,
     pub gate: bool,
     pub base: Option<String>,
-    /// Apply OLOG Law 2.2/2.3 literally, i.e. treat `@import` vocabulary links (`uses`) as code imports.
-    pub literal_uses: bool,
 }
 
 pub struct World {
@@ -350,6 +348,7 @@ pub fn check(w: &World, o: &Opts) -> Report {
     let mut dep: Graph = Graph::new();
     let (mut forbids, mut allows, mut closed, mut acyclic) = (vec![], BTreeMap::<String, BTreeSet<String>>::new(), BTreeSet::new(), vec![]);
     let (mut only, mut exposes, mut rules, mut depends) = (vec![], BTreeSet::<(String, String)>::new(), BTreeMap::<String, BTreeSet<String>>::new(), vec![]);
+    let (mut imports, mut kernels) = (BTreeSet::<(String, String, String)>::new(), BTreeSet::<String>::new());
     for (owner, f) in &facts {
         match f {
             Fact::Forbids { subject, target, declared_in } => forbids.push((subject.clone(), target.clone(), declared_in.clone())),
@@ -360,6 +359,15 @@ pub fn check(w: &World, o: &Opts) -> Report {
             Fact::Depends { subject, target: Target::Comp(t) } => {
                 depends.push((subject.clone(), t.clone(), None::<String>));
                 dep.entry(subject.clone()).or_default().insert(t.clone());
+            }
+            Fact::Imports { subject, target: Target::Tag { comp, tag } } => {
+                imports.insert((subject.clone(), comp.clone(), tag.clone()));
+                if subject != comp {
+                    dep.entry(subject.clone()).or_default().insert(comp.clone());
+                }
+            }
+            Fact::Kernel { comp, .. } => {
+                kernels.insert(comp.clone());
             }
             Fact::ClosedDeps { subject, .. } => {
                 closed.insert(subject.clone());
@@ -378,9 +386,12 @@ pub fn check(w: &World, o: &Opts) -> Report {
     for (a, b) in &uses {
         dep.entry(a.clone()).or_default().insert(b.clone());
     }
-    // Tag-granular dependencies (`Depends` + `tag`) are carried in the optional `tag` of the fact text:
-    // compiled as `Depends{subject,target}`; tag-level imports are recorded as a Rule-free `Depends` on the comp.
-    let tag_deps = tag_depends(&w.ir, &w.design);
+    // `uses` (vocabulary `@import`) is in `dep` for exclusion and cycles only; Law 2.2/2.3 read explicit `Depends`/`Imports`.
+    let declared: BTreeSet<(String, String)> = depends
+        .iter()
+        .map(|(a, b, _)| (a.clone(), b.clone()))
+        .chain(imports.iter().filter(|(a, b, _)| a != b).map(|(a, b, _)| (a.clone(), b.clone())))
+        .collect();
 
     // Law 2.1 exclusion (design side): d_dep+ ∩ forbids.
     let mut seen_fd: BTreeSet<(String, String)> = BTreeSet::new();
@@ -411,18 +422,15 @@ pub fn check(w: &World, o: &Opts) -> Report {
         }
     };
     cyc(&mut r, &dep, "design");
-    // Law 2.2 closed-world and Law 2.3 visibility (design side). `uses` only counts in literal mode.
-    let declared: Vec<(String, String)> =
-        depends.iter().map(|(a, b, _)| (a.clone(), b.clone())).chain(if o.literal_uses { uses.iter().cloned().collect() } else { vec![] }).collect();
+    // Law 2.2 closed-world and Law 2.3 visibility (design side). A `Kernel` component is exempt as a closed-world target.
     for (a, b) in &declared {
-        if closed.contains(a) && !allows.get(a).map(|s| s.contains(b)).unwrap_or(false) {
+        if closed.contains(a) && !kernels.contains(b) && !allows.get(a).map(|s| s.contains(b)).unwrap_or(false) {
             r.diags.push(Diag::new("ClosedWorldViolation", esc(Sev::Warn, Sev::Err), a.clone(), format!("{a} -> {b} is outside its allowed set")));
         }
     }
-    let imported: Vec<(String, String, String)> = if o.literal_uses { w.design.imported_tags().into_iter().collect() } else { tag_deps.clone() };
     let mut vis: BTreeMap<(String, String, String), (Vec<String>, BTreeSet<String>)> = BTreeMap::new();
     for (of, allowed, by) in &only {
-        for (c, x, t) in &imported {
+        for (c, x, t) in &imports {
             let hit = match of {
                 Prot::Tag { comp, tag } => comp == x && tag == t,
                 Prot::Comp(p) => p == x,
@@ -512,9 +520,10 @@ pub fn check(w: &World, o: &Opts) -> Report {
     cyc(&mut r, &obs, "runtime");
     for (a, bs) in &direct {
         for b in bs {
-            let declared_edge = depends.iter().any(|(x, y, _)| x == a && y == b)
-                || allows.get(a).map(|s| s.contains(b)).unwrap_or(false)
-                || uses.contains(&(a.clone(), b.clone()));
+            if kernels.contains(b) {
+                continue;
+            }
+            let declared_edge = declared.contains(&(a.clone(), b.clone())) || allows.get(a).map(|s| s.contains(b)).unwrap_or(false);
             if closed.contains(a) && !allows.get(a).map(|s| s.contains(b)).unwrap_or(false) {
                 r.diags.push(Diag::new("ClosedWorldViolation", esc(Sev::Warn, Sev::Err), a.clone(), format!("runtime import {a} -> {b} outside allowed set")));
             } else if !declared_edge
@@ -774,26 +783,6 @@ pub fn rule_fp(w: &World, c: &str, id: &str) -> String {
         .collect();
     hs.sort();
     sha_hex(&[&hs.join(",")])[..8].to_string()
-}
-
-/// Tag-granular code dependencies compiled from facets: `Depends{subject, target: Comp(X)}` whose facet
-/// references an imported Tag owned by X (e.g. "calls the archive mutation through the transactional
-/// entry of Rooms"). This is the design-side stand-in for "imports the transactional entry".
-fn tag_depends(ir: &[(String, IrRow)], d: &Design) -> Vec<(String, String, String)> {
-    let mut out = vec![];
-    for f in d.compiled_facets() {
-        let Some((_, row)) = ir.iter().find(|(c, r)| *c == f.comp && r.key == f.key()) else { continue };
-        for fact in &row.facts {
-            if let Fact::Depends { subject, target: Target::Comp(x) } = fact {
-                for (n, o) in &f.refs {
-                    if o == x && subject == &f.comp {
-                        out.push((subject.clone(), x.clone(), n.clone()));
-                    }
-                }
-            }
-        }
-    }
-    out
 }
 
 fn base_ir(w: &World, base: &str) -> BTreeMap<(String, String), IrRow> {

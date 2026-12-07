@@ -31,9 +31,6 @@ fn provider_identity_feeds_the_sha_not_the_importer_spelling() {
     assert_eq!(fa.sha(), fb.sha(), "`import {{ Room }}` and `import {{ room }}` hash identically");
     assert_eq!(fa.key(), fb.key());
     assert_eq!(fa.tags().into_iter().collect::<Vec<_>>(), ["Room"], "tags are defs plus refs");
-    let it = |d: &Design| d.imported_tags().into_iter().collect::<Vec<_>>();
-    assert_eq!(it(&a), it(&b), "imported_tags use the provider's canonical name");
-    assert_eq!(it(&a), [("Cal".to_string(), "Rooms".to_string(), "Room".to_string())]);
     assert_eq!(b.docs["cal.sigil"].imports[0].names, ["room"], "the import keeps the selection as authored");
     let rooms_iface = a.comp("Rooms").unwrap().facets.iter().find(|f| f.contract == "interface").unwrap();
     assert_eq!(rooms_iface.defs, ["Room", "room owner"]);
@@ -41,11 +38,10 @@ fn provider_identity_feeds_the_sha_not_the_importer_spelling() {
 }
 
 #[test]
-fn unresolved_selection_keeps_the_authored_name() {
+fn unresolved_selection_is_diagnosed() {
     let c = cal("nothing here");
     let d = Design::from_sources(&[("rooms.sigil", ROOMS), ("cal.sigil", &c)]);
     assert!(errs(&d).contains(&"SIGIL_UNRESOLVED_IMPORTED_TAG".to_string()), "{:?}", d.diags);
-    assert_eq!(d.imported_tags().into_iter().next().unwrap().2, "nothing here");
 }
 
 #[test]
@@ -61,7 +57,6 @@ fn from_sources_and_load_agree_on_the_slotted_fixture() {
     let summary = |d: &Design| d.facets().map(|f| (f.comp.clone(), f.key(), f.line, f.defs.clone(), f.refs.clone(), f.prose.clone())).collect::<Vec<_>>();
     assert_eq!(summary(&loaded), summary(&mem));
     assert_eq!(loaded.diags, mem.diags);
-    assert_eq!(loaded.imported_tags(), mem.imported_tags());
     assert_eq!(loaded.uses(), mem.uses());
     assert_eq!(loaded.docs.values().map(|d| d.imports.len()).sum::<usize>(), 18);
 }

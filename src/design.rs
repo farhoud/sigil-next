@@ -64,8 +64,6 @@ pub struct Import {
     /// Selections as authored.
     pub names: Vec<String>,
     pub line: usize,
-    /// Per selection: the provider's authored tag name when it resolved, the authored selection otherwise.
-    canon: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -168,16 +166,11 @@ fn imports(resolved: &ResolvedWorkspace, file: usize) -> Vec<Import> {
     let source = doc.source.as_ref();
     doc.imports
         .iter()
-        .enumerate()
-        .map(|(di, imp)| {
-            let found = resolved.imports.iter().find(|r| r.file == file && r.declaration == di);
-            let names: Vec<String> = imp.selections.iter().map(|s| s.name.clone()).collect();
-            let canon = names
-                .iter()
-                .enumerate()
-                .map(|(k, n)| found.and_then(|r| r.names.get(k)).and_then(|s| resolved.provider_tag_name(s)).unwrap_or(n).to_string())
-                .collect();
-            Import { path: imp.path.clone(), provider: imp.provider.clone(), names, line: line_at(source, imp.range.start), canon }
+        .map(|imp| Import {
+            path: imp.path.clone(),
+            provider: imp.provider.clone(),
+            names: imp.selections.iter().map(|s| s.name.clone()).collect(),
+            line: line_at(source, imp.range.start),
         })
         .collect()
 }
@@ -277,22 +270,6 @@ impl Design {
                 for i in &d.imports {
                     if i.provider != c.name {
                         u.insert((c.name.clone(), i.provider.clone()));
-                    }
-                }
-            }
-        }
-        u
-    }
-
-    /// Imported tags per consumer: `(consumer comp, provider comp, tag)`; used by `OnlyImporter` literal mode.
-    /// The tag is the provider's canonical name when the selection resolved, the authored name otherwise.
-    pub fn imported_tags(&self) -> BTreeSet<(String, String, String)> {
-        let mut u = BTreeSet::new();
-        for d in self.docs.values() {
-            for c in &d.comps {
-                for i in &d.imports {
-                    for n in &i.canon {
-                        u.insert((c.name.clone(), i.provider.clone(), n.clone()));
                     }
                 }
             }
