@@ -116,7 +116,7 @@ pub fn pack(root: &Path, only: Option<&str>) -> Result<Pack, String> {
     let mut items: Vec<(String, String, Value)> = vec![]; // (handle, rendered, snapshot)
     let (mut nf, mut nb) = (0, 0);
     for f in w.design.compiled_facets().filter(|f| only.map(|o| o == f.comp).unwrap_or(true)) {
-        let ok = w.ir.iter().any(|(c, r)| *c == f.comp && r.key == f.key() && store::validate_row(r, f, &comps).is_ok());
+        let ok = w.ir.iter().any(|(c, r)| *c == f.comp && r.key == f.key() && store::validate_row(r, f, &comps, &w.design.facet_evidence(f)).is_ok());
         if ok {
             continue;
         }
@@ -243,7 +243,7 @@ pub fn apply(root: &Path, input: &str) -> Result<Applied, String> {
                     }
                     let facts: Vec<Fact> = serde_json::from_value(it.get("facts").cloned().unwrap_or(json!([]))).map_err(|e| format!("facts: {e}"))?;
                     let row = IrRow { key: key.into(), sha: f.sha()[..16].into(), facts, unformalized: it["unformalized"].as_str().map(String::from) };
-                    store::validate_row(&row, f, &comps)?;
+                    store::validate_row(&row, f, &comps, &w.design.facet_evidence(f))?;
                     if let Some(bad) = row.facts.iter().flat_map(store::fact_refs).find(|c| !comps.contains(*c)) {
                         return Err(format!("DanglingRef: {bad}"));
                     }

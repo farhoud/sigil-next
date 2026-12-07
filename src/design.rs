@@ -255,6 +255,20 @@ impl Design {
         self.facets().filter(|f| COMPILED.contains(&f.contract.as_str()))
     }
 
+    /// The text a `Pkg`/`Path` target of `facet`'s row must appear in (`FabricatedTarget`): its canonical prose, its fenced
+    /// payload body, and each `@import` of its file re-rendered from the parsed path, provider and names. Nothing else.
+    pub fn facet_evidence(&self, facet: &Facet) -> String {
+        let mut text = facet.canon_prose();
+        if let Some((_, body)) = &facet.fence {
+            text.push('\n');
+            text.push_str(body);
+        }
+        for i in self.comp(&facet.comp).and_then(|c| self.docs.get(&c.file)).map(|d| d.imports.as_slice()).unwrap_or_default() {
+            text.push_str(&format!("\n@{} from {} import {{ {} }}", i.path, i.provider, i.names.join(", ")));
+        }
+        text
+    }
+
     /// `uses ⊆ Comp × Comp`: every component of a file uses the provider of each of its `@import`s.
     pub fn uses(&self) -> BTreeSet<(String, String)> {
         let mut u = BTreeSet::new();

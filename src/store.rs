@@ -1,6 +1,7 @@
 //! `.sigil/{ir,bindings,answers}/<Comp>.jsonl`, `ratchet.lock`, `cache/proofs.json`: typed schemas + atomic IO.
 //! Every row is treated as UNTRUSTED input at check time (DESIGN §1 defense-in-depth).
 use crate::design::{Facet, COMPILED};
+use crate::evidence::Evidence;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -151,7 +152,9 @@ pub struct Store {
 }
 
 /// Rows with their 1-based line numbers, plus `(line, error)` for every line that does not parse.
-pub fn read_jsonl_lines<T: DeserializeOwned>(p: &Path) -> (Vec<(usize, T)>, Vec<(usize, String)>) {
+pub type LineRows<T> = (Vec<(usize, T)>, Vec<(usize, String)>);
+
+pub fn read_jsonl_lines<T: DeserializeOwned>(p: &Path) -> LineRows<T> {
     let (mut rows, mut errs) = (vec![], vec![]);
     for (i, l) in std::fs::read_to_string(p).unwrap_or_default().lines().enumerate() {
         if l.trim().is_empty() {
@@ -237,11 +240,13 @@ impl Store {
     }
 }
 
-/// Why a row was refused. `Malformed` is `MalformedStateRow`; `Hollowed` is `FactsHollowed` (the name-mention gate).
+/// Why a row was refused. `Malformed` is `MalformedStateRow`; `Hollowed` is `FactsHollowed` (the name-mention gate);
+/// `Fabricated` is `FabricatedTarget` (a `Pkg`/`Path` literal absent from the facet's own evidence).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RowError {
     Malformed(String),
     Hollowed(String),
+    Fabricated(String),
 }
 
 impl std::fmt::Display for RowError {
@@ -249,6 +254,7 @@ impl std::fmt::Display for RowError {
         match self {
             RowError::Malformed(w) => write!(f, "malformed row: {w}"),
             RowError::Hollowed(w) => write!(f, "FactsHollowed: {w}"),
+            RowError::Fabricated(w) => write!(f, "FabricatedTarget: {w}"),
         }
     }
 }
@@ -362,8 +368,9 @@ pub fn answer_shape(a: &Answer) -> Result<(), String> {
 }
 
 /// Hollow-facet defense. `Err` means the row must be rejected: `Malformed` for structure, `Hollowed` for the
-/// name-mention gate. The `sha` comparison against the facet is the caller's (a mismatch is `IrStale`, not malformed).
-pub fn validate_row(row: &IrRow, facet: &Facet, comps: &BTreeSet<String>) -> Result<(), RowError> {
+/// name-mention gate, `Fabricated` for a `Pkg`/`Path` literal absent from `evidence` (`Design::facet_evidence` of `facet`).
+/// The `sha` comparison against the facet is the caller's (a mismatch is `IrStale`, not malformed).
+pub fn validate_row(row: &IrRow, facet: &Facet, comps: &BTreeSet<String>, evidence: &str) -> Result<(), RowError> {
     if !COMPILED.contains(&facet.contract.as_str()) {
         return Err(RowError::Malformed(format!("{} is not compiled", facet.contract)));
     }
@@ -373,7 +380,29 @@ pub fn validate_row(row: &IrRow, facet: &Facet, comps: &BTreeSet<String>) -> Res
             return Err(RowError::Hollowed(format!("constraints facet names component `{c}` but is `unformalized`")));
         }
     }
+    let literals: Vec<&Target> = row.facts.iter().flat_map(fact_literals).collect();
+    if !literals.is_empty() {
+        let ev = Evidence::new(evidence);
+        if let Some(t) = literals.into_iter().find(|t| !ev.supports(t)) {
+            let (kind, lit) = match t {
+                Target::Pkg(p) => ("Pkg", p),
+                Target::Path(p) => ("Path", p),
+                Target::Comp(c) | Target::Tag { comp: c, .. } => ("Comp", c),
+            };
+            return Err(RowError::Fabricated(format!("{kind} `{lit}` does not appear in this facet's prose, payload or imports")));
+        }
+    }
     Ok(())
+}
+
+/// Every `Pkg` and `Path` target of a fact (the targets of `Forbids`, `Allows` and `Depends`).
+pub fn fact_literals(f: &Fact) -> Vec<&Target> {
+    match f {
+        Fact::Forbids { target, .. } | Fact::Allows { target, .. } | Fact::Depends { target, .. } => {
+            matches!(target, Target::Pkg(_) | Target::Path(_)).then_some(target).into_iter().collect()
+        }
+        _ => vec![],
+    }
 }
 
 /// Whole-word, case-sensitive component-name mention (never triggers on bare domain words like "room").
@@ -497,13 +526,35 @@ mod tests {
     fn validate_row_separates_malformed_from_hollowed() {
         let comps: BTreeSet<String> = ["A".to_string(), "B".to_string()].into();
         let f = facet("constraints", "A must not import B.");
-        assert!(matches!(validate_row(&row(vec![], None), &f, &comps), Err(RowError::Malformed(w)) if w.contains("bare")));
-        assert!(matches!(validate_row(&row(vec![], Some("background_prose")), &f, &comps), Err(RowError::Hollowed(w)) if w.contains("names component `B`")));
-        assert!(validate_row(&row(vec![], Some("background_prose")), &facet("constraints", "Nothing here."), &comps).is_ok());
-        assert!(matches!(validate_row(&row(vec![], None), &facet("goal", ""), &comps), Err(RowError::Malformed(w)) if w.contains("not compiled")));
+        assert!(matches!(validate_row(&row(vec![], None), &f, &comps, ""), Err(RowError::Malformed(w)) if w.contains("bare")));
+        assert!(
+            matches!(validate_row(&row(vec![], Some("background_prose")), &f, &comps, ""), Err(RowError::Hollowed(w)) if w.contains("names component `B`"))
+        );
+        assert!(validate_row(&row(vec![], Some("background_prose")), &facet("constraints", "Nothing here."), &comps, "").is_ok());
+        assert!(matches!(validate_row(&row(vec![], None), &facet("goal", ""), &comps, ""), Err(RowError::Malformed(w)) if w.contains("not compiled")));
         let e = RowError::Malformed("x".into());
         assert_eq!(String::from(e), "malformed row: x");
         assert_eq!(RowError::Hollowed("y".into()).to_string(), "FactsHollowed: y");
+        assert_eq!(RowError::Fabricated("z".into()).to_string(), "FabricatedTarget: z");
+    }
+
+    #[test]
+    fn validate_row_rejects_literals_missing_from_the_evidence() {
+        let comps: BTreeSet<String> = ["A".to_string()].into();
+        let f = facet("constraints", "A must not import `zod`.");
+        let forbids = |t: Target| row(vec![Fact::Forbids { subject: "A".into(), target: t, declared_in: "A".into() }], None);
+        let ev = "A must not import `zod`. src/x/**";
+        assert!(validate_row(&forbids(Target::Pkg("zod".into())), &f, &comps, ev).is_ok());
+        assert!(validate_row(&forbids(Target::Path("src/x".into())), &f, &comps, ev).is_ok());
+        assert!(validate_row(&forbids(Target::Comp("Anything".into())), &f, &comps, "").is_ok());
+        assert!(
+            matches!(validate_row(&forbids(Target::Pkg("zod".into())), &f, &comps, "no packages"), Err(RowError::Fabricated(w)) if w.contains("Pkg `zod`"))
+        );
+        assert!(matches!(validate_row(&forbids(Target::Path("src/y".into())), &f, &comps, ev), Err(RowError::Fabricated(w)) if w.contains("Path `src/y`")));
+        let depends = row(vec![Fact::Depends { subject: "A".into(), target: Target::Pkg("nope".into()) }], None);
+        assert!(matches!(validate_row(&depends, &f, &comps, ev), Err(RowError::Fabricated(_))));
+        // structure is checked before provenance
+        assert!(matches!(validate_row(&row(vec![], None), &f, &comps, ""), Err(RowError::Malformed(_))));
     }
 
     #[test]

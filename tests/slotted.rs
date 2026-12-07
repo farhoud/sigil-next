@@ -399,7 +399,7 @@ fn test_anti_gaming_hollowing_and_answers() {
     assert!(sigil::kernel::stamped("short", &Default::default()));
 }
 
-const APP: &str = "component CompA {\n  goal {\n    CompA is the front module.\n  }\n  constraints {\n    CompA must not import code under src/b or the component CompB, and it keeps the\n    *front surface* small.\n  }\n  interface {\n    CompA offers the front surface.\n  }\n}\n\ncomponent CompB {\n  goal {\n    CompB is the back module.\n  }\n  interface {\n    CompB offers the *back surface*.\n  }\n}\n\ncomponent Util {\n  goal {\n    Util holds helpers.\n  }\n  interface {\n    Util offers the *helper surface*.\n  }\n}\n";
+const APP: &str = "component CompA {\n  goal {\n    CompA is the front module.\n  }\n  constraints {\n    CompA must not import code under src/b, src/util or the component CompB, and it keeps the\n    *front surface* small.\n  }\n  interface {\n    CompA offers the front surface.\n  }\n}\n\ncomponent CompB {\n  goal {\n    CompB is the back module.\n  }\n  interface {\n    CompB offers the *back surface*.\n  }\n}\n\ncomponent Util {\n  goal {\n    Util holds helpers.\n  }\n  interface {\n    Util offers the *helper surface*.\n  }\n}\n";
 
 fn app_golden(comp: &str, contract: &str, prose: &str) -> Option<serde_json::Value> {
     Some(match (comp, contract) {
@@ -449,7 +449,7 @@ fn test_tpath_promotion_and_intra_union() {
     ws.write(
         "app.sigil",
         &APP.replace(
-            "CompA must not import code under src/b or the component CompB, and it keeps the\n    *front surface* small.",
+            "CompA must not import code under src/b, src/util or the component CompB, and it keeps the\n    *front surface* small.",
             "CompA keeps the *front surface* small.",
         ),
     );

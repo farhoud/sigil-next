@@ -310,10 +310,14 @@ pub fn check(w: &World, o: &Opts) -> Report {
             r.diags.push(Diag::new("IrStale", Sev::Err, format!("{}:{key}", f.comp), "row sha does not match facet content"));
             continue;
         }
-        match store::validate_row(row, f, &comps) {
+        match store::validate_row(row, f, &comps, &w.design.facet_evidence(f)) {
             Ok(()) => {}
             Err(RowError::Hollowed(why)) => {
                 r.diags.push(Diag::new("FactsHollowed", esc(Sev::Warn, Sev::Err), format!("{}:{key}", f.comp), why));
+                continue;
+            }
+            Err(RowError::Fabricated(why)) => {
+                r.diags.push(Diag::new("FabricatedTarget", Sev::Err, format!("{}:{key}", f.comp), why));
                 continue;
             }
             Err(RowError::Malformed(why)) => {
