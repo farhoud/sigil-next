@@ -1,0 +1,573 @@
+{
+  "upstream": "0.9.0",
+  "fixture": "tests/fixtures/slotted",
+  "counts": {
+    "baseline": 552,
+    "v2": 578,
+    "added": 27,
+    "extended": 10,
+    "absorbed": 1
+  },
+  "added": [
+    {
+      "kind": "added",
+      "file": "availability.sigil",
+      "line": 68,
+      "component": "Availability",
+      "facet": {
+        "section": 4,
+        "unit": 0
+      },
+      "tag": "weekly window",
+      "matched_text": "Weekly window",
+      "start": 2487,
+      "end": 2500
+    },
+    {
+      "kind": "added",
+      "file": "availability.sigil",
+      "line": 103,
+      "component": "Availability",
+      "facet": {
+        "section": 6,
+        "unit": 0
+      },
+      "tag": "weekly window",
+      "matched_text": "Weekly windows",
+      "start": 3851,
+      "end": 3865
+    },
+    {
+      "kind": "added",
+      "file": "availability.sigil",
+      "line": 103,
+      "component": "Availability",
+      "facet": {
+        "section": 6,
+        "unit": 0
+      },
+      "tag": "blackout",
+      "matched_text": "blackouts",
+      "start": 3881,
+      "end": 3890
+    },
+    {
+      "kind": "added",
+      "file": "availability.sigil",
+      "line": 107,
+      "component": "Availability",
+      "facet": {
+        "section": 6,
+        "unit": 1
+      },
+      "tag": "weekly window",
+      "matched_text": "weekly windows",
+      "start": 4063,
+      "end": 4077
+    },
+    {
+      "kind": "added",
+      "file": "booking.sigil",
+      "line": 26,
+      "component": "Booking",
+      "facet": {
+        "section": 0,
+        "unit": 0
+      },
+      "tag": "confirmed booking",
+      "matched_text": "confirmed\n    bookings",
+      "start": 575,
+      "end": 597
+    },
+    {
+      "kind": "added",
+      "file": "booking.sigil",
+      "line": 86,
+      "component": "Booking",
+      "facet": {
+        "section": 2,
+        "unit": 4
+      },
+      "tag": "room owner",
+      "matched_text": "room\n    owner",
+      "start": 3783,
+      "end": 3797
+    },
+    {
+      "kind": "added",
+      "file": "booking.sigil",
+      "line": 96,
+      "component": "Booking",
+      "facet": {
+        "section": 2,
+        "unit": 6
+      },
+      "tag": "booking request",
+      "matched_text": "booking requests",
+      "start": 4342,
+      "end": 4358
+    },
+    {
+      "kind": "added",
+      "file": "booking.sigil",
+      "line": 96,
+      "component": "Booking",
+      "facet": {
+        "section": 2,
+        "unit": 6
+      },
+      "tag": "booking request",
+      "matched_text": "booking requests",
+      "start": 4388,
+      "end": 4404
+    },
+    {
+      "kind": "added",
+      "file": "booking.sigil",
+      "line": 97,
+      "component": "Booking",
+      "facet": {
+        "section": 2,
+        "unit": 6
+      },
+      "tag": "room",
+      "matched_text": "rooms",
+      "start": 4454,
+      "end": 4459
+    },
+    {
+      "kind": "added",
+      "file": "booking.sigil",
+      "line": 117,
+      "component": "Booking",
+      "facet": {
+        "section": 2,
+        "unit": 9
+      },
+      "tag": "booking request",
+      "matched_text": "booking\n    request",
+      "start": 5728,
+      "end": 5747
+    },
+    {
+      "kind": "added",
+      "file": "booking.sigil",
+      "line": 207,
+      "component": "Booking",
+      "facet": {
+        "section": 4,
+        "unit": 5
+      },
+      "tag": "pending request",
+      "matched_text": "pending requests",
+      "start": 9770,
+      "end": 9786
+    },
+    {
+      "kind": "added",
+      "file": "booking.sigil",
+      "line": 222,
+      "component": "Booking",
+      "facet": {
+        "section": 4,
+        "unit": 9
+      },
+      "tag": "pending request",
+      "matched_text": "pending requests",
+      "start": 10533,
+      "end": 10549
+    },
+    {
+      "kind": "added",
+      "file": "booking.sigil",
+      "line": 247,
+      "component": "Booking",
+      "facet": {
+        "section": 4,
+        "unit": 17
+      },
+      "tag": "room",
+      "matched_text": "rooms",
+      "start": 11675,
+      "end": 11680
+    },
+    {
+      "kind": "added",
+      "file": "booking.sigil",
+      "line": 248,
+      "component": "Booking",
+      "facet": {
+        "section": 4,
+        "unit": 17
+      },
+      "tag": "booking request",
+      "matched_text": "booking requests",
+      "start": 11745,
+      "end": 11761
+    },
+    {
+      "kind": "added",
+      "file": "booking.sigil",
+      "line": 248,
+      "component": "Booking",
+      "facet": {
+        "section": 4,
+        "unit": 17
+      },
+      "tag": "renter",
+      "matched_text": "renters",
+      "start": 11771,
+      "end": 11778
+    },
+    {
+      "kind": "added",
+      "file": "booking.sigil",
+      "line": 277,
+      "component": "Booking",
+      "facet": {
+        "section": 5,
+        "unit": 4
+      },
+      "tag": "room",
+      "matched_text": "rooms",
+      "start": 13128,
+      "end": 13133
+    },
+    {
+      "kind": "added",
+      "file": "calendar.sigil",
+      "line": 104,
+      "component": "Calendar",
+      "facet": {
+        "section": 5,
+        "unit": 0
+      },
+      "tag": "viewer",
+      "matched_text": "viewers",
+      "start": 4178,
+      "end": 4185
+    },
+    {
+      "kind": "added",
+      "file": "calendar.sigil",
+      "line": 104,
+      "component": "Calendar",
+      "facet": {
+        "section": 5,
+        "unit": 0
+      },
+      "tag": "booked block",
+      "matched_text": "booked blocks",
+      "start": 4200,
+      "end": 4213
+    },
+    {
+      "kind": "added",
+      "file": "calendar.sigil",
+      "line": 106,
+      "component": "Calendar",
+      "facet": {
+        "section": 5,
+        "unit": 0
+      },
+      "tag": "renter",
+      "matched_text": "renters",
+      "start": 4317,
+      "end": 4324
+    },
+    {
+      "kind": "added",
+      "file": "rooms.sigil",
+      "line": 5,
+      "component": "Rooms",
+      "facet": {
+        "section": 0,
+        "unit": 0
+      },
+      "tag": "room",
+      "matched_text": "rooms",
+      "start": 159,
+      "end": 164
+    },
+    {
+      "kind": "added",
+      "file": "rooms.sigil",
+      "line": 45,
+      "component": "Rooms",
+      "facet": {
+        "section": 3,
+        "unit": 1
+      },
+      "tag": "room",
+      "matched_text": "rooms",
+      "start": 1778,
+      "end": 1783
+    },
+    {
+      "kind": "added",
+      "file": "rooms.sigil",
+      "line": 50,
+      "component": "Rooms",
+      "facet": {
+        "section": 3,
+        "unit": 2
+      },
+      "tag": "transactional entry",
+      "matched_text": "transactional\n    entry",
+      "start": 2123,
+      "end": 2146
+    },
+    {
+      "kind": "added",
+      "file": "rooms.sigil",
+      "line": 62,
+      "component": "Rooms",
+      "facet": {
+        "section": 4,
+        "unit": 2
+      },
+      "tag": "room",
+      "matched_text": "rooms",
+      "start": 2491,
+      "end": 2496
+    },
+    {
+      "kind": "added",
+      "file": "rooms.sigil",
+      "line": 68,
+      "component": "Rooms",
+      "facet": {
+        "section": 4,
+        "unit": 4
+      },
+      "tag": "room",
+      "matched_text": "rooms",
+      "start": 2703,
+      "end": 2708
+    },
+    {
+      "kind": "added",
+      "file": "shared.sigil",
+      "line": 77,
+      "component": "SharedKernel",
+      "facet": {
+        "section": 5,
+        "unit": 1
+      },
+      "tag": "half-open range",
+      "matched_text": "half-open ranges",
+      "start": 3252,
+      "end": 3268
+    },
+    {
+      "kind": "added",
+      "file": "slotted.sigil",
+      "line": 37,
+      "component": "Slotted",
+      "facet": {
+        "section": 1,
+        "unit": 2
+      },
+      "tag": "module public entry",
+      "matched_text": "module public\n    entry",
+      "start": 1469,
+      "end": 1492
+    },
+    {
+      "kind": "added",
+      "file": "slotted.sigil",
+      "line": 70,
+      "component": "Slotted",
+      "facet": {
+        "section": 2,
+        "unit": 1
+      },
+      "tag": "weekly window",
+      "matched_text": "weekly windows",
+      "start": 3051,
+      "end": 3065
+    }
+  ],
+  "extended": [
+    {
+      "kind": "extended",
+      "file": "booking.sigil",
+      "line": 25,
+      "component": "Booking",
+      "facet": {
+        "section": 0,
+        "unit": 0
+      },
+      "tag": "renter",
+      "matched_text": "renter's",
+      "start": 483,
+      "end": 491,
+      "baseline_end": 489,
+      "baseline_matched_text": "renter"
+    },
+    {
+      "kind": "extended",
+      "file": "booking.sigil",
+      "line": 26,
+      "component": "Booking",
+      "facet": {
+        "section": 0,
+        "unit": 0
+      },
+      "tag": "room owner",
+      "matched_text": "room owner's",
+      "start": 514,
+      "end": 526,
+      "baseline_end": 524,
+      "baseline_matched_text": "room owner"
+    },
+    {
+      "kind": "extended",
+      "file": "booking.sigil",
+      "line": 247,
+      "component": "Booking",
+      "facet": {
+        "section": 4,
+        "unit": 17
+      },
+      "tag": "room owner",
+      "matched_text": "room owner's",
+      "start": 11645,
+      "end": 11657,
+      "baseline_end": 11655,
+      "baseline_matched_text": "room owner"
+    },
+    {
+      "kind": "extended",
+      "file": "booking.sigil",
+      "line": 247,
+      "component": "Booking",
+      "facet": {
+        "section": 4,
+        "unit": 17
+      },
+      "tag": "renter",
+      "matched_text": "renter's",
+      "start": 11712,
+      "end": 11720,
+      "baseline_end": 11718,
+      "baseline_matched_text": "renter"
+    },
+    {
+      "kind": "extended",
+      "file": "calendar.sigil",
+      "line": 48,
+      "component": "Calendar",
+      "facet": {
+        "section": 2,
+        "unit": 1
+      },
+      "tag": "renter",
+      "matched_text": "renter's",
+      "start": 1876,
+      "end": 1884,
+      "baseline_end": 1882,
+      "baseline_matched_text": "renter"
+    },
+    {
+      "kind": "extended",
+      "file": "calendar.sigil",
+      "line": 49,
+      "component": "Calendar",
+      "facet": {
+        "section": 2,
+        "unit": 1
+      },
+      "tag": "renter",
+      "matched_text": "renter's",
+      "start": 1987,
+      "end": 1995,
+      "baseline_end": 1993,
+      "baseline_matched_text": "renter"
+    },
+    {
+      "kind": "extended",
+      "file": "calendar.sigil",
+      "line": 51,
+      "component": "Calendar",
+      "facet": {
+        "section": 2,
+        "unit": 2
+      },
+      "tag": "viewer",
+      "matched_text": "viewer's",
+      "start": 2089,
+      "end": 2097,
+      "baseline_end": 2095,
+      "baseline_matched_text": "viewer"
+    },
+    {
+      "kind": "extended",
+      "file": "calendar.sigil",
+      "line": 79,
+      "component": "Calendar",
+      "facet": {
+        "section": 3,
+        "unit": 4
+      },
+      "tag": "room owner",
+      "matched_text": "room owner's",
+      "start": 3219,
+      "end": 3231,
+      "baseline_end": 3229,
+      "baseline_matched_text": "room owner"
+    },
+    {
+      "kind": "extended",
+      "file": "identity.sigil",
+      "line": 36,
+      "component": "Identity",
+      "facet": {
+        "section": 4,
+        "unit": 0
+      },
+      "tag": "session",
+      "matched_text": "session's",
+      "start": 1391,
+      "end": 1400,
+      "baseline_end": 1398,
+      "baseline_matched_text": "session"
+    },
+    {
+      "kind": "extended",
+      "file": "slotted.sigil",
+      "line": 71,
+      "component": "Slotted",
+      "facet": {
+        "section": 2,
+        "unit": 1
+      },
+      "tag": "signed-in user",
+      "matched_text": "signed-in user's",
+      "start": 3119,
+      "end": 3135,
+      "baseline_end": 3133,
+      "baseline_matched_text": "signed-in user"
+    }
+  ],
+  "absorbed": [
+    {
+      "kind": "absorbed",
+      "file": "booking.sigil",
+      "line": 86,
+      "component": "Booking",
+      "facet": {
+        "section": 2,
+        "unit": 4
+      },
+      "tag": "room",
+      "matched_text": "room",
+      "start": 3783,
+      "end": 3787,
+      "absorbed_by": "room owner",
+      "absorbed_by_matched_text": "room\n    owner",
+      "absorbed_by_start": 3783,
+      "absorbed_by_end": 3797
+    }
+  ]
+}
