@@ -3,7 +3,8 @@ use crate::config::{self};
 use crate::kernel::{self, Graph, World};
 use crate::lock;
 use crate::store::Store;
-use crate::ts::{self, FileFacts};
+use crate::extract::ts;
+use crate::extract::{load_code, FileFacts};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::Duration;
@@ -24,7 +25,7 @@ pub struct MapReport {
 
 pub fn map(root: &Path, only: Option<&str>) -> MapReport {
     let files = config::walk(root);
-    let code: BTreeMap<String, FileFacts> = ts::load_code(root, &files);
+    let code: BTreeMap<String, FileFacts> = load_code(root, &files);
     let mut g: Graph = Graph::new();
     let mut fan_in: BTreeMap<String, usize> = BTreeMap::new();
     for (f, ff) in &code {

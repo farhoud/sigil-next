@@ -5,7 +5,8 @@ use crate::config::{self, glob, Config, Strict};
 use crate::design::{Design, Facet};
 use crate::evidence;
 use crate::store::{self, Answer, Binding, Fact, IrRow, Proof, Prot, RatchetEntry, RowError, StateErr, Store, Target};
-use crate::ts::{self, FileFacts};
+use crate::extract::ts;
+use crate::extract::{load_code, FileFacts};
 use crate::{sha_hex, Diag, Sev};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -45,7 +46,7 @@ impl World {
         let (answers, e) = st.answers();
         state_errs.extend(e);
         let files = config::walk(root);
-        let code = ts::load_code(root, &files);
+        let code = load_code(root, &files);
         let (mut file_comp, mut scope_diags) = (BTreeMap::new(), vec![]);
         for f in code.keys() {
             match cfg.owner_of(f) {
@@ -225,7 +226,7 @@ pub struct ImportEdge<'a> {
     pub from: String,
     /// Files walked from the component's own file to `from`, inclusive.
     pub path: Vec<String>,
-    pub imp: &'a ts::Imp,
+    pub imp: &'a crate::extract::Imp,
     /// The resolved intra-repo file, if the specifier resolves to one.
     pub to: Option<String>,
 }

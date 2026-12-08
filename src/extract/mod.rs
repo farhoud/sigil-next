@@ -1,0 +1,219 @@
+//! The extraction boundary: per-file extractors return language-neutral [`FileFacts`]; they read no other file and no
+//! config (workspace-level resolution lives in `crate::resolve`). The kernel, `map`, `brief` and `sync` consume only
+//! these facts and the resolver's table, never a language module.
+pub mod ts;
+
+use crate::sha_hex;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+use tree_sitter::Node;
+
+/// The language of a file, chosen by extension alone (one language per file).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Lang {
+    #[default]
+    Ts,
+}
+
+impl Lang {
+    /// Joiner of a test id's title path in this language.
+    pub fn joiner(self) -> &'static str {
+        match self {
+            Lang::Ts => ts::TITLE_JOINER,
+        }
+    }
+
+    /// Whether `file` is an entrypoint by default (`exports: "boundary"` without a configured `entry` list).
+    pub fn is_entry_default(self, file: &str) -> bool {
+        let base = file.rsplit('/').next().unwrap_or(file);
+        match self {
+            Lang::Ts => base.starts_with("index."),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Def {
+    pub name: String,
+    pub start: usize,
+    pub end: usize,
+    /// norm_ast_hash (8 hex): leaf tokens without comments, with the def's own name masked.
+    pub h: String,
+    pub idents: BTreeSet<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Imp {
+    /// The raw specifier the file's resolver maps to a repo file, a package or nothing (opaque to the kernel).
+    pub spec: String,
+    pub names: Vec<String>,
+    pub star: bool,
+}
+
+/// A declared test, language-neutral: `title_path` is the enclosing suites' titles then the test's own title.
+/// A `TestedBy` id is `file::<title_path joined by the language's joiner>` (TypeScript: `" > "`, Rust: `"::"`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TestDecl {
+    pub title_path: Vec<String>,
+    pub line: usize,
+    /// A generated title (`it.each`, `describe.each`): the template title, not one concrete case.
+    pub parameterized: bool,
+}
+
+/// A Rust `mod` declaration, read by the Rust resolver to build the module tree (empty for TypeScript).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ModDecl {
+    pub name: String,
+    /// The literal `#[path = "..."]` value, if any.
+    pub path: Option<String>,
+    /// The enclosing inline-module chain.
+    pub chain: Vec<String>,
+    /// The declaration carries a `#[cfg(test)]` gate.
+    pub cfg_test: bool,
+    /// An inline module (`mod x { .. }`) rather than a `mod x;` file declaration.
+    pub inline: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct FileFacts {
+    pub path: String,
+    pub lang: Lang,
+    pub defs: Vec<Def>,
+    /// `(export name, local name)`; local differs for `export { a as b }` / `export default foo`.
+    pub exports: Vec<(String, String)>,
+    /// Runtime imports (type-only filtered), including re-export sources.
+    pub imports: Vec<Imp>,
+    /// `(exported alias, original name or "*", spec)`.
+    pub reexports: Vec<(String, String, String)>,
+    pub star_from: Vec<String>,
+    /// `(line, enclosing def or "<module>")` of every swallowed/non-rethrowing catch.
+    pub catches: Vec<(usize, String)>,
+    /// Declared tests in source order.
+    pub tests: Vec<TestDecl>,
+    pub mods: Vec<ModDecl>,
+    pub hash: String,
+}
+
+impl FileFacts {
+    /// Exact match of a full title path (already joined by the language's joiner) against the indexed tests.
+    pub fn has_test(&self, joined: &str) -> bool {
+        let j = self.lang.joiner();
+        self.tests.iter().any(|t| t.title_path.join(j) == joined)
+    }
+}
+
+/// A per-file extractor: pure over one file's source text.
+pub trait Extractor: Sync {
+    fn lang(&self) -> Lang;
+    /// Whether this extractor owns `path` (by extension).
+    fn claims(&self, path: &str) -> bool;
+    fn extract(&self, path: &str, src: &str) -> FileFacts;
+}
+
+static EXTRACTORS: [&dyn Extractor; 1] = [&ts::TsExtractor];
+
+/// The extractor that claims `path`, if any. One language per file.
+pub fn extractor_for(path: &str) -> Option<&'static dyn Extractor> {
+    EXTRACTORS.iter().copied().find(|e| e.claims(path))
+}
+
+pub fn is_code(p: &str) -> bool {
+    extractor_for(p).is_some()
+}
+
+pub fn load_code(root: &Path, files: &[String]) -> BTreeMap<String, FileFacts> {
+    files
+        .iter()
+        .filter_map(|f| {
+            let e = extractor_for(f)?;
+            Some((f.clone(), e.extract(f, &std::fs::read_to_string(root.join(f)).unwrap_or_default())))
+        })
+        .collect()
+}
+
+// ---- helpers shared by the tree-sitter extractors ----
+
+pub(crate) fn text<'a>(n: Node, src: &'a str) -> &'a str {
+    &src[n.byte_range()]
+}
+
+fn is_comment(kind: &str) -> bool {
+    matches!(kind, "comment" | "line_comment" | "block_comment")
+}
+
+pub(crate) fn leaves(n: Node, src: &str, mask: Option<usize>, out: &mut Vec<String>) {
+    if is_comment(n.kind()) {
+        return;
+    }
+    if n.child_count() == 0 {
+        out.push(if Some(n.id()) == mask { "_".into() } else { format!("{}\u{1}{}", n.kind(), text(n, src)) });
+        return;
+    }
+    let mut c = n.walk();
+    for ch in n.children(&mut c) {
+        leaves(ch, src, mask, out);
+    }
+}
+
+pub(crate) fn idents(n: Node, src: &str, out: &mut BTreeSet<String>) {
+    if n.kind().ends_with("identifier") {
+        out.insert(text(n, src).to_string());
+    }
+    let mut c = n.walk();
+    for ch in n.children(&mut c) {
+        idents(ch, src, out);
+    }
+}
+
+/// A definition named `name` (its own name node masked in the hash) over the declaration `decl`.
+pub(crate) fn mk_def_named(name: String, name_node: Node, decl: Node, src: &str) -> Def {
+    let mut toks = vec![];
+    leaves(decl, src, Some(name_node.id()), &mut toks);
+    let mut ids = BTreeSet::new();
+    idents(decl, src, &mut ids);
+    Def {
+        name,
+        start: decl.start_position().row + 1,
+        end: decl.end_position().row + 1,
+        h: sha_hex(&[&toks.join("\u{2}")])[..8].to_string(),
+        idents: ids,
+    }
+}
+
+pub(crate) fn mk_def(name_node: Node, decl: Node, src: &str) -> Def {
+    mk_def_named(text(name_node, src).to_string(), name_node, decl, src)
+}
+
+/// The whole-file hash: leaf tokens without comments (16 hex).
+pub(crate) fn file_hash(root: Node, src: &str) -> String {
+    let mut toks = vec![];
+    leaves(root, src, None, &mut toks);
+    sha_hex(&[&toks.join("\u{2}")])[..16].to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn typescript_extensions_are_claimed_and_return_ts_facts() {
+        for p in ["a.ts", "a.tsx", "a.mts", "a.cts", "a.js", "a.jsx", "a.mjs", "a.cjs"] {
+            let e = extractor_for(p).unwrap_or_else(|| panic!("{p} unclaimed"));
+            assert_eq!(e.lang(), Lang::Ts);
+            assert_eq!(e.extract(p, "export const a = 1;\n").lang, Lang::Ts);
+        }
+    }
+
+    #[test]
+    fn declaration_files_and_other_extensions_are_unclaimed() {
+        for p in ["a.d.ts", "a.d.mts", "a.d.cts", "a.txt", "a", "Cargo.toml"] {
+            assert!(extractor_for(p).is_none(), "{p} must be claimed by no extractor");
+        }
+    }
+
+    #[test]
+    fn has_test_joins_with_the_language_joiner() {
+        let ff = ts::TsExtractor.extract("a.test.ts", "describe('A', () => { describe('B', () => { it('c', () => {}); }); });\n");
+        assert!(ff.has_test("A > B > c") && !ff.has_test("c") && !ff.has_test("A::B::c"));
+    }
+}

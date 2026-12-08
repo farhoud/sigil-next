@@ -2,7 +2,7 @@
 use crate::challenge::{self, Challenge, ChallengeKind};
 use crate::kernel::{base_ir, check, rule_fp, stamped, Opts, World};
 use crate::store::{read_jsonl, write_jsonl, Answer, Binding, Fact, IrRow, Store};
-use crate::ts;
+use crate::extract::ts;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
