@@ -1,6 +1,7 @@
 //! The extraction boundary: per-file extractors return language-neutral [`FileFacts`]; they read no other file and no
 //! config (workspace-level resolution lives in `crate::resolve`). The kernel, `map`, `brief` and `sync` consume only
 //! these facts and the resolver's table, never a language module.
+pub mod rust;
 pub mod ts;
 
 use crate::sha_hex;
@@ -13,6 +14,7 @@ use tree_sitter::Node;
 pub enum Lang {
     #[default]
     Ts,
+    Rust,
 }
 
 impl Lang {
@@ -20,6 +22,7 @@ impl Lang {
     pub fn joiner(self) -> &'static str {
         match self {
             Lang::Ts => ts::TITLE_JOINER,
+            Lang::Rust => rust::TITLE_JOINER,
         }
     }
 
@@ -28,6 +31,7 @@ impl Lang {
         let base = file.rsplit('/').next().unwrap_or(file);
         match self {
             Lang::Ts => base.starts_with("index."),
+            Lang::Rust => matches!(base, "lib.rs" | "mod.rs"),
         }
     }
 }
@@ -110,7 +114,7 @@ pub trait Extractor: Sync {
     fn extract(&self, path: &str, src: &str) -> FileFacts;
 }
 
-static EXTRACTORS: [&dyn Extractor; 1] = [&ts::TsExtractor];
+static EXTRACTORS: [&dyn Extractor; 2] = [&ts::TsExtractor, &rust::RustExtractor];
 
 /// The extractor that claims `path`, if any. One language per file.
 pub fn extractor_for(path: &str) -> Option<&'static dyn Extractor> {
@@ -206,7 +210,7 @@ mod tests {
 
     #[test]
     fn declaration_files_and_other_extensions_are_unclaimed() {
-        for p in ["a.d.ts", "a.d.mts", "a.d.cts", "a.txt", "a", "Cargo.toml"] {
+        for p in ["a.d.ts", "a.d.mts", "a.d.cts", "a.txt", "a", "Cargo.toml", "a.rs.bak"] {
             assert!(extractor_for(p).is_none(), "{p} must be claimed by no extractor");
         }
     }
