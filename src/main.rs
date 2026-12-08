@@ -67,15 +67,22 @@ fn main() {
             let mut r = kernel::check(&w, &o).unwrap_or_else(|e| die(&e));
             if let Some(c) = a.val("--component") {
                 r.diags.retain(|d| d.in_component(&c));
+                r.unresolved_local.retain(|(f, _)| w.file_comp.get(f).is_some_and(|o| *o == c));
             }
             if a.flag("--json") {
                 let rule_counts: serde_json::Map<String, serde_json::Value> = r.rule_counts().iter().map(|(k, n)| (k.to_lowercase(), (*n).into())).collect();
-                println!("{}", serde_json::json!({"diags": r.diags, "rules": r.rules, "rule_counts": rule_counts}));
+                let unresolved: Vec<_> = r.unresolved_local.iter().map(|(file, spec)| serde_json::json!({"file": file, "spec": spec})).collect();
+                println!("{}", serde_json::json!({"diags": r.diags, "rules": r.rules, "rule_counts": rule_counts, "unresolved_local": unresolved}));
             } else {
                 for d in &r.diags {
                     println!("{:<5} {:<22} {:<28} {}", format!("{:?}", d.sev), d.code, d.at, d.msg);
                 }
                 println!("summary: {} error(s), {} warning(s), {} info", r.count(Sev::Err), r.count(Sev::Warn), r.count(Sev::Info));
+                if !r.unresolved_local.is_empty() {
+                    let named: Vec<String> = r.unresolved_local.iter().take(5).map(|(f, s)| format!("{f}: {s}")).collect();
+                    let more = if r.unresolved_local.len() > 5 { ", ..." } else { "" };
+                    println!("unresolved local imports: {} ({}{more})", r.unresolved_local.len(), named.join("; "));
+                }
                 println!("rules: {}", r.rule_counts().map(|(status, n)| format!("{n} {}", status.to_lowercase())).join(" / "));
             }
             exit(if r.count(Sev::Err) > 0 { 1 } else { 0 });

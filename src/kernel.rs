@@ -117,6 +117,9 @@ pub struct Report {
     pub rules: BTreeMap<String, &'static str>,
     /// Every challenge from the one producer (`challenge::produce`), open or answered; filled in both `check` modes.
     pub challenges: Vec<Challenge>,
+    /// Sorted `(file, specifier)` of configured-local imports that resolve to no file, over files owned by a managed
+    /// component. Filled in full mode only (code facts are not observed in `--design-only`); never an error (KD5).
+    pub unresolved_local: Vec<(String, String)>,
 }
 
 impl Report {
@@ -633,6 +636,7 @@ pub fn check(w: &World, o: &Opts) -> Result<Report, String> {
     if o.design_only {
         return Ok(finish(r));
     }
+    r.unresolved_local = w.resolved.unresolved_local().iter().filter(|(f, _)| w.file_comp.contains_key(f)).cloned().collect();
 
     // ---- Relations I: observed code facts.
     let prefixes: BTreeSet<String> =

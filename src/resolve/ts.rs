@@ -1,43 +1,189 @@
-//! TypeScript/JS resolution: relative specifiers to repo files, bare specifiers to packages.
-use super::{Resolution, Resolver, Tail};
+//! TypeScript/JS resolution: relative specifiers, `tsconfig.json` `baseUrl` and `paths` (nearest config, `extends`
+//! chains followed), and package classification for the rest (2A KTD5).
+use super::{jsonc, Resolution, Resolver, Tail};
 use crate::extract::ts::EXTS;
 use crate::extract::{FileFacts, Lang};
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+
+/// Static assets: an import of one that matches no file is never an unresolved-local import.
+const ASSET_EXTS: [&str; 18] =
+    ["css", "scss", "less", "svg", "png", "jpg", "jpeg", "webp", "gif", "ico", "woff", "woff2", "ttf", "eot", "wasm", "json", "sass", "styl"];
+
+/// `extends` chains longer than this are cut.
+const EXTENDS_DEPTH: usize = 8;
+
+/// `paths` entries in declaration order: key and ordered targets.
+type PathEntries = Vec<(String, Vec<String>)>;
+
+/// The effective `baseUrl`/`paths` of one `tsconfig.json` after its `extends` chain. Directories are repo-relative with
+/// `""` for the repo root.
+#[derive(Clone, Debug, Default)]
+struct Effective {
+    base_url: Option<String>,
+    /// `(declaring config's directory, entries in declaration order)`.
+    paths: Option<(String, PathEntries)>,
+}
+
+/// One `paths` key matched against a specifier: the key's literal prefix length and the captured wildcard text.
+struct PathHit<'a> {
+    prefix_len: usize,
+    captured: &'a str,
+    targets: &'a [String],
+    key_has_prefix: bool,
+    decl_dir: &'a str,
+}
 
 pub struct TsResolver {
     /// Every extracted TS/JS file of the workspace.
     code: BTreeSet<String>,
+    /// `tsconfig.json` directory to its effective config.
+    configs: BTreeMap<String, Effective>,
+    /// Per effective `baseUrl`: the first path segments (directory names, file names and file stems) found under it.
+    base_names: BTreeMap<String, BTreeSet<String>>,
+}
+
+fn dir_of(file: &str) -> &str {
+    file.rsplit_once('/').map(|x| x.0).unwrap_or("")
+}
+
+/// `dir/rel` with `.`, `..` and empty segments folded; `None` when it climbs above the repo root.
+fn join(dir: &str, rel: &str) -> Option<String> {
+    let mut seg: Vec<&str> = dir.split('/').filter(|s| !s.is_empty()).collect();
+    for s in rel.split('/') {
+        match s {
+            "." | "" => {}
+            ".." => {
+                seg.pop()?;
+            }
+            s => seg.push(s),
+        }
+    }
+    Some(seg.join("/"))
+}
+
+fn load_config(root: &Path, rel: &str, depth: usize, seen: &mut BTreeSet<String>) -> Option<Effective> {
+    if depth > EXTENDS_DEPTH || !seen.insert(rel.to_string()) {
+        return Some(Effective::default());
+    }
+    let v = jsonc::parse(&std::fs::read_to_string(root.join(rel)).ok()?)?;
+    let dir = dir_of(rel);
+    let mut eff = Effective::default();
+    let exts: Vec<&str> = match v.get("extends") {
+        Some(Value::String(s)) => vec![s.as_str()],
+        Some(Value::Array(a)) => a.iter().filter_map(|x| x.as_str()).collect(),
+        _ => vec![],
+    };
+    for e in exts.into_iter().filter(|e| e.starts_with('.')) {
+        let Some(p) = join(dir, e) else { continue };
+        let parent = [p.clone(), format!("{p}.json")].iter().find(|c| root.join(c).is_file()).and_then(|c| load_config(root, c, depth + 1, seen));
+        if let Some(parent) = parent {
+            eff.base_url = parent.base_url.or(eff.base_url);
+            eff.paths = parent.paths.or(eff.paths);
+        }
+    }
+    let opts = v.get("compilerOptions");
+    if let Some(b) = opts.and_then(|o| o.get("baseUrl")).and_then(|b| b.as_str()) {
+        eff.base_url = join(dir, b).or(eff.base_url);
+    }
+    if let Some(m) = opts.and_then(|o| o.get("paths")).and_then(|p| p.as_object()) {
+        let entries = m
+            .iter()
+            .map(|(k, t)| (k.clone(), t.as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default()))
+            .collect();
+        eff.paths = Some((dir.to_string(), entries));
+    }
+    Some(eff)
 }
 
 impl TsResolver {
-    pub fn new(_root: &Path, _files: &[String], code: &BTreeMap<String, FileFacts>) -> TsResolver {
-        TsResolver { code: code.iter().filter(|(_, ff)| ff.lang == Lang::Ts).map(|(f, _)| f.clone()).collect() }
-    }
-
-    /// Resolve a relative module specifier to an observed repo file.
-    fn relative(&self, from: &str, spec: &str) -> Option<String> {
-        let mut seg: Vec<&str> = from.split('/').collect();
-        seg.pop();
-        for s in spec.split('/') {
-            match s {
-                "." | "" => {}
-                ".." => {
-                    seg.pop();
-                }
-                s => seg.push(s),
+    pub fn new(root: &Path, files: &[String], code: &BTreeMap<String, FileFacts>) -> TsResolver {
+        let mut configs = BTreeMap::new();
+        for f in files.iter().filter(|f| f.rsplit('/').next() == Some("tsconfig.json")) {
+            if let Some(eff) = load_config(root, f, 0, &mut BTreeSet::new()) {
+                configs.insert(dir_of(f).to_string(), eff);
             }
         }
-        let base = seg.join("/");
-        let stem = ["js", "jsx", "mjs"].iter().find_map(|e| base.strip_suffix(&format!(".{e}"))).unwrap_or(&base).to_string();
-        let mut cands = vec![base.clone()];
+        let mut base_names: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for b in configs.values().filter_map(|c| c.base_url.clone()) {
+            if base_names.contains_key(&b) {
+                continue;
+            }
+            let prefix = if b.is_empty() { String::new() } else { format!("{b}/") };
+            let mut names = BTreeSet::new();
+            for f in files {
+                let Some(rel) = f.strip_prefix(prefix.as_str()) else { continue };
+                let first = rel.split('/').next().unwrap_or(rel);
+                names.insert(first.to_string());
+                if !rel.contains('/') {
+                    names.insert(first.rsplit_once('.').map(|x| x.0).unwrap_or(first).to_string());
+                }
+            }
+            base_names.insert(b, names);
+        }
+        TsResolver { code: code.iter().filter(|(_, ff)| ff.lang == Lang::Ts).map(|(f, _)| f.clone()).collect(), configs, base_names }
+    }
+
+    /// The code file a repo-relative path (extension optional, `.js` meaning `.ts`, a directory meaning its `index`) names.
+    fn find_code(&self, base: &str) -> Option<String> {
+        let stem = ["js", "jsx", "mjs", "cjs"].iter().find_map(|e| base.strip_suffix(&format!(".{e}"))).unwrap_or(base).to_string();
+        let mut cands = vec![base.to_string()];
         for e in EXTS {
             cands.push(format!("{stem}.{e}"));
             cands.push(format!("{base}.{e}"));
             cands.push(format!("{base}/index.{e}"));
         }
         cands.into_iter().find(|c| self.code.contains(c))
+    }
+
+    /// The nearest `tsconfig.json` at or above the file's directory.
+    fn config_for(&self, from: &str) -> Option<&Effective> {
+        let mut dir = dir_of(from);
+        loop {
+            if let Some(c) = self.configs.get(dir) {
+                return Some(c);
+            }
+            if dir.is_empty() {
+                return None;
+            }
+            dir = dir_of(dir);
+        }
+    }
+
+    fn relative(&self, from: &str, spec: &str) -> Option<String> {
+        self.find_code(&join(dir_of(from), spec)?)
+    }
+
+    /// The `paths` key with the longest literal prefix that matches `spec`.
+    fn best_path<'a>(eff: &'a Effective, spec: &'a str) -> Option<PathHit<'a>> {
+        let (decl_dir, entries) = eff.paths.as_ref()?;
+        entries
+            .iter()
+            .filter_map(|(k, targets)| {
+                let (prefix_len, captured) = match k.split_once('*') {
+                    None => (k.len(), if spec == k { "" } else { return None }),
+                    Some((pre, suf)) => {
+                        let mid = spec.strip_prefix(pre)?.strip_suffix(suf)?;
+                        (pre.len(), mid)
+                    }
+                };
+                Some(PathHit { prefix_len, captured, targets, key_has_prefix: prefix_len > 0, decl_dir })
+            })
+            .max_by_key(|h| h.prefix_len)
+    }
+
+    fn classify_miss(spec: &str, local_indicator: bool) -> Resolution {
+        let ext = spec.rsplit_once('.').map(|x| x.1).unwrap_or("");
+        let asset = ASSET_EXTS.contains(&ext) && spec.rsplit('/').next().is_some_and(|b| b.contains('.'));
+        match (local_indicator, asset) {
+            (true, true) => Resolution::Ignored,
+            (true, false) => Resolution::UnresolvedLocal,
+            (false, _) => match pkg_name(spec) {
+                Some(p) => Resolution::Package(p),
+                None => Resolution::Ignored,
+            },
+        }
     }
 }
 
@@ -58,16 +204,30 @@ impl Resolver for TsResolver {
     }
 
     fn resolve(&self, from: &str, spec: &str) -> Resolution {
+        let hit = |file: String| Resolution::File { file, tail: Tail::Whole };
         if spec.starts_with('.') {
-            return match self.relative(from, spec) {
-                Some(file) => Resolution::File { file, tail: Tail::Whole },
-                None => Resolution::Ignored,
-            };
+            return self.relative(from, spec).map(hit).unwrap_or(Resolution::Ignored);
         }
-        match pkg_name(spec) {
-            Some(p) => Resolution::Package(p),
-            None => Resolution::Ignored,
+        let Some(eff) = self.config_for(from) else { return Self::classify_miss(spec, false) };
+        let mut indicator = false;
+        if let Some(h) = Self::best_path(eff, spec) {
+            let base = eff.base_url.as_deref().unwrap_or(h.decl_dir);
+            for t in h.targets {
+                let target = t.replacen('*', h.captured, 1);
+                if let Some(f) = join(base, &target).and_then(|p| self.find_code(&p)) {
+                    return hit(f);
+                }
+            }
+            indicator = h.key_has_prefix;
         }
+        if let Some(b) = &eff.base_url {
+            if let Some(f) = join(b, spec).and_then(|p| self.find_code(&p)) {
+                return hit(f);
+            }
+            let first = spec.split('/').next().unwrap_or(spec);
+            indicator |= self.base_names.get(b).is_some_and(|n| n.contains(first));
+        }
+        Self::classify_miss(spec, indicator)
     }
 }
 

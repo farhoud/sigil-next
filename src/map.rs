@@ -14,6 +14,8 @@ pub struct MapRow {
     pub exports: Vec<String>,
     pub imports: Vec<String>,
     pub pkgs: Vec<String>,
+    /// Configured-local specifiers that resolve to no file (never an edge).
+    pub unresolved: Vec<String>,
     pub fan_in: usize,
     pub fan_out: usize,
 }
@@ -44,6 +46,7 @@ pub fn map(root: &Path, only: Option<&str>) -> MapReport {
             exports: ff.exports.iter().map(|e| e.0.clone()).chain(ff.reexports.iter().map(|e| e.0.clone())).collect(),
             imports: g[f].iter().cloned().collect(),
             pkgs: ff.imports.iter().filter_map(|i| resolved.package(f, &i.spec).map(String::from)).collect::<BTreeSet<_>>().into_iter().collect(),
+            unresolved: resolved.unresolved_local().iter().filter(|(g, _)| g == f).map(|(_, s)| s.clone()).collect(),
             fan_in: fan_in.get(f).copied().unwrap_or(0),
             fan_out: g[f].len(),
         })
@@ -56,11 +59,12 @@ impl MapReport {
         let mut s = String::new();
         for r in &self.rows {
             s += &format!(
-                "{}\n  exports: {}\n  imports: {}{}\n  fan-in {} / fan-out {}\n",
+                "{}\n  exports: {}\n  imports: {}{}\n{}  fan-in {} / fan-out {}\n",
                 r.file,
                 list(&r.exports),
                 list(&r.imports),
                 if r.pkgs.is_empty() { String::new() } else { format!(" | packages: {}", r.pkgs.join(", ")) },
+                if r.unresolved.is_empty() { String::new() } else { format!("  unresolved: {}\n", r.unresolved.join(", ")) },
                 r.fan_in,
                 r.fan_out
             );

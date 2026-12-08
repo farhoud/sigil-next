@@ -1,6 +1,7 @@
 //! The resolution boundary: a per-language workspace resolver maps every raw specifier a file's facts mention to a repo
 //! file, an external package, an unresolved-local import or nothing. The kernel, `map`, `brief` and `sync` read only the
 //! precomputed [`Resolved`] table, so a new language is two impls and two registry lines (2A KTD2, KTD3).
+pub mod jsonc;
 pub mod ts;
 
 use crate::extract::{FileFacts, Imp, Lang};
