@@ -77,10 +77,8 @@ pub fn brief(w: &World, o: &BriefOpts) -> Result<String, String> {
     // Blast radius: reverse transitive importers of each selected file.
     let mut rev: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for (f, ff) in &w.code {
-        for i in &ff.imports {
-            if let Some(g) = w.resolved.file(f, &i.spec) {
-                rev.entry(g.to_string()).or_default().insert(f.clone());
-            }
+        for g in w.resolved.import_files(f, ff) {
+            rev.entry(g.to_string()).or_default().insert(f.clone());
         }
     }
     let mut hot: Vec<(usize, &String)> = sel

@@ -1,33 +1,15 @@
 //! The Cargo model behind the Rust resolver: every `[package]` manifest in the walked file list is a crate with a library
 //! root, binary roots and integration-test roots; `[workspace]` member lists and dependency tables say which first path
 //! segment is local code and which is an external package (2A KTD9).
+use super::{dir_of, join};
 use crate::config::glob;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use toml::{Table, Value};
 
 /// A crate name as code spells it: `-` becomes `_`.
-pub fn norm(name: &str) -> String {
+fn norm(name: &str) -> String {
     name.replace('-', "_")
-}
-
-fn dir_of(file: &str) -> &str {
-    file.rsplit_once('/').map(|x| x.0).unwrap_or("")
-}
-
-/// `dir/rel` with `.`, `..` and empty segments folded; `None` when it climbs above the repo root.
-pub fn join(dir: &str, rel: &str) -> Option<String> {
-    let mut seg: Vec<&str> = dir.split('/').filter(|s| !s.is_empty()).collect();
-    for s in rel.split('/') {
-        match s {
-            "." | "" => {}
-            ".." => {
-                seg.pop()?;
-            }
-            s => seg.push(s),
-        }
-    }
-    Some(seg.join("/"))
 }
 
 /// What a dependency key names in code.
@@ -42,7 +24,6 @@ pub enum Dep {
 #[derive(Clone, Debug, Default)]
 pub struct Crate {
     pub dir: String,
-    pub package: String,
     /// The library name as code spells it: `[lib] name`, else the package name normalized.
     pub lib_name: String,
     pub lib_root: Option<String>,
@@ -119,7 +100,6 @@ impl Cargo {
             let lib_name = lib.and_then(|l| l.get("name")).and_then(|n| n.as_str()).map(norm).unwrap_or_else(|| norm(pkg));
             cargo.crates.push(Crate {
                 dir: dir.clone(),
-                package: pkg.to_string(),
                 lib_name,
                 lib_root,
                 bin_roots: bins.into_iter().collect(),
@@ -130,9 +110,11 @@ impl Cargo {
         for (dir, m) in &manifests {
             let Some(ws) = m.get("workspace").and_then(|w| w.as_table()) else { continue };
             let (members, exclude) = (str_list(ws.get("members")), str_list(ws.get("exclude")));
-            let matches = |c: &Crate, pats: &[String]| {
+            let compile = |pats: &[String]| pats.iter().map(|p| glob(p.trim_start_matches("./").trim_end_matches('/'))).collect::<Vec<_>>();
+            let (members, exclude) = (compile(&members), compile(&exclude));
+            let matches = |c: &Crate, pats: &[_]| {
                 let rel = c.dir.strip_prefix(dir.as_str()).map(|r| r.trim_start_matches('/'));
-                rel.is_some_and(|rel| pats.iter().any(|p| glob(p.trim_start_matches("./").trim_end_matches('/')).is_match(rel)))
+                rel.is_some_and(|rel| pats.iter().any(|p: &globset::GlobMatcher| p.is_match(rel)))
             };
             let set =
                 cargo.crates.iter().enumerate().filter(|(_, c)| c.dir == *dir || (matches(c, &members) && !matches(c, &exclude))).map(|(i, _)| i).collect();

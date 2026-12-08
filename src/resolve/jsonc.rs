@@ -7,7 +7,7 @@ pub fn parse(text: &str) -> Option<Value> {
 }
 
 /// The JSON text without BOM, comments and trailing commas.
-pub fn strip(text: &str) -> String {
+fn strip(text: &str) -> String {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let chars: Vec<char> = text.chars().collect();
     let mut out: Vec<char> = Vec::with_capacity(chars.len());

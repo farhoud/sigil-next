@@ -1,6 +1,6 @@
 //! TypeScript/JS resolution: relative specifiers, `tsconfig.json` `baseUrl` and `paths` (nearest config, `extends`
 //! chains followed), and package classification for the rest (2A KTD5).
-use super::{jsonc, Resolution, Resolver, Tail};
+use super::{dir_of, join, jsonc, Resolution, Resolver, Tail};
 use crate::extract::ts::EXTS;
 use crate::extract::{FileFacts, Lang};
 use serde_json::Value;
@@ -42,25 +42,6 @@ pub struct TsResolver {
     configs: BTreeMap<String, Effective>,
     /// Per effective `baseUrl`: the first path segments (directory names, file names and file stems) found under it.
     base_names: BTreeMap<String, BTreeSet<String>>,
-}
-
-fn dir_of(file: &str) -> &str {
-    file.rsplit_once('/').map(|x| x.0).unwrap_or("")
-}
-
-/// `dir/rel` with `.`, `..` and empty segments folded; `None` when it climbs above the repo root.
-fn join(dir: &str, rel: &str) -> Option<String> {
-    let mut seg: Vec<&str> = dir.split('/').filter(|s| !s.is_empty()).collect();
-    for s in rel.split('/') {
-        match s {
-            "." | "" => {}
-            ".." => {
-                seg.pop()?;
-            }
-            s => seg.push(s),
-        }
-    }
-    Some(seg.join("/"))
 }
 
 fn load_config(root: &Path, rel: &str, depth: usize, seen: &mut BTreeSet<String>) -> Option<Effective> {
@@ -188,7 +169,7 @@ impl TsResolver {
 }
 
 /// The package a bare specifier names; `None` for builtins and relative specifiers.
-pub fn pkg_name(spec: &str) -> Option<String> {
+fn pkg_name(spec: &str) -> Option<String> {
     const BUILTIN: [&str; 10] = ["fs", "path", "os", "crypto", "util", "events", "stream", "http", "url", "assert"];
     if spec.starts_with('.') || spec.starts_with("node:") || BUILTIN.contains(&spec) {
         return None;

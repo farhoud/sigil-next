@@ -10,6 +10,25 @@ use crate::extract::{FileFacts, Imp, Lang};
 use std::collections::BTreeMap;
 use std::path::Path;
 
+pub(super) fn dir_of(file: &str) -> &str {
+    file.rsplit_once('/').map(|x| x.0).unwrap_or("")
+}
+
+/// `dir/rel` with `.`, `..` and empty segments folded; `None` when it climbs above the repo root.
+pub(super) fn join(dir: &str, rel: &str) -> Option<String> {
+    let mut seg: Vec<&str> = dir.split('/').filter(|s| !s.is_empty()).collect();
+    for s in rel.split('/') {
+        match s {
+            "." | "" => {}
+            ".." => {
+                seg.pop()?;
+            }
+            s => seg.push(s),
+        }
+    }
+    Some(seg.join("/"))
+}
+
 /// What a resolved specifier names inside the target file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Tail {
@@ -99,6 +118,11 @@ impl Resolved {
             Resolution::File { file, .. } => Some(file),
             _ => None,
         }
+    }
+
+    /// The repo files a file's imports resolve to, in import order (duplicates kept).
+    pub fn import_files<'a>(&'a self, from: &'a str, ff: &'a FileFacts) -> impl Iterator<Item = &'a str> {
+        ff.imports.iter().filter_map(move |i| self.file(from, &i.spec))
     }
 
     pub fn package(&self, from: &str, spec: &str) -> Option<&str> {

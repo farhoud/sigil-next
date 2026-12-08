@@ -95,7 +95,7 @@ impl World {
             match self.code.get(&f) {
                 Some(ff) => {
                     parts.push(format!("{f}={}", ff.hash));
-                    q.extend(ff.imports.iter().filter_map(|i| self.resolved.file(&f, &i.spec).map(String::from)));
+                    q.extend(self.resolved.import_files(&f, ff).map(String::from));
                 }
                 None => parts.push(format!("{f}={}", sha_hex(&[&std::fs::read_to_string(self.root.join(&f)).unwrap_or_default()]))),
             }

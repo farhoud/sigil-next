@@ -2,8 +2,8 @@
 //!
 //! A `mod x;` declaration wires the module tree and is never an edge; `use` and `pub use` leaves are the edges. A path
 //! anchored at `crate`, `self`, `super` or a local crate name that matches no module or name is unresolved-local.
-use super::cargo::{join, Cargo, Dep};
-use super::{Resolution, Resolver, Tail};
+use super::cargo::{Cargo, Dep};
+use super::{dir_of, join, Resolution, Resolver, Tail};
 use crate::extract::{FileFacts, Lang};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -119,7 +119,7 @@ impl RustResolver {
             }
             let dir = join(&base, &m.chain.join("/")).unwrap_or_default();
             let cands = match &m.path {
-                Some(p) => vec![join(if m.chain.is_empty() { file.rsplit_once('/').map(|x| x.0).unwrap_or("") } else { &dir }, p)],
+                Some(p) => vec![join(if m.chain.is_empty() { dir_of(file) } else { &dir }, p)],
                 None => vec![join(&dir, &format!("{}.rs", m.name)), join(&dir, &format!("{}/mod.rs", m.name))],
             };
             if let Some(f) = cands.into_iter().flatten().find(|c| self.surface.contains_key(c)) {
@@ -133,8 +133,9 @@ impl RustResolver {
     fn attach_unreached(&mut self, root_files: &BTreeSet<String>) {
         let unreached: Vec<String> = self.surface.keys().filter(|f| !self.owner.contains_key(*f)).cloned().collect();
         for f in unreached {
-            for (ci, c) in self.cargo.crates.clone().iter().enumerate() {
-                let src = if c.dir.is_empty() { "src/".to_string() } else { format!("{}/src/", c.dir) };
+            for ci in 0..self.cargo.crates.len() {
+                let dir = &self.cargo.crates[ci].dir;
+                let src = if dir.is_empty() { "src/".to_string() } else { format!("{dir}/src/") };
                 let Some(rel) = f.strip_prefix(&src) else { continue };
                 let Some(id) = (0..self.roots.len()).filter(|i| self.roots[*i].krate == ci).min_by_key(|i| self.roots[*i].kind as u8) else { continue };
                 let mut parts: Vec<String> = rel.trim_end_matches(".rs").split('/').map(String::from).collect();

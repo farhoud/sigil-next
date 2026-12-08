@@ -32,7 +32,7 @@ pub fn map(root: &Path, only: Option<&str>) -> MapReport {
     let mut g: Graph = Graph::new();
     let mut fan_in: BTreeMap<String, usize> = BTreeMap::new();
     for (f, ff) in &code {
-        let outs: BTreeSet<String> = ff.imports.iter().filter_map(|i| resolved.file(f, &i.spec).map(String::from)).collect();
+        let outs: BTreeSet<String> = resolved.import_files(f, ff).map(String::from).collect();
         for o in &outs {
             *fan_in.entry(o.clone()).or_default() += 1;
         }

@@ -121,10 +121,6 @@ pub fn extractor_for(path: &str) -> Option<&'static dyn Extractor> {
     EXTRACTORS.iter().copied().find(|e| e.claims(path))
 }
 
-pub fn is_code(p: &str) -> bool {
-    extractor_for(p).is_some()
-}
-
 pub fn load_code(root: &Path, files: &[String]) -> BTreeMap<String, FileFacts> {
     files
         .iter()
