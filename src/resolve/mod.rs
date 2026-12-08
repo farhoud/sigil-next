@@ -1,7 +1,9 @@
 //! The resolution boundary: a per-language workspace resolver maps every raw specifier a file's facts mention to a repo
 //! file, an external package, an unresolved-local import or nothing. The kernel, `map`, `brief` and `sync` read only the
 //! precomputed [`Resolved`] table, so a new language is two impls and two registry lines (2A KTD2, KTD3).
+pub mod cargo;
 pub mod jsonc;
+pub mod rust;
 pub mod ts;
 
 use crate::extract::{FileFacts, Imp, Lang};
@@ -42,7 +44,7 @@ pub trait Resolver {
 
 /// The only per-language resolver list.
 pub fn build_resolvers(root: &Path, files: &[String], code: &BTreeMap<String, FileFacts>) -> Vec<Box<dyn Resolver>> {
-    vec![Box::new(ts::TsResolver::new(root, files, code))]
+    vec![Box::new(ts::TsResolver::new(root, files, code)), Box::new(rust::RustResolver::new(root, files, code))]
 }
 
 /// The bound names an import contributes once resolved.
