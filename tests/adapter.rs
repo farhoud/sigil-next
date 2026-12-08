@@ -143,7 +143,7 @@ fn config_load_reads_only_tools_sigil_components() {
 
 #[test]
 fn owner_of_ranks_and_flags_ambiguity() {
-    let c = |scope: &str| CompCfg { scope: vec![scope.into()], exclude: vec![], boundary_exports: false, strict: Strict::Off };
+    let c = |scope: &str| CompCfg { scope: vec![scope.into()], exclude: vec![], boundary_exports: false, entry: vec![], strict: Strict::Off };
     let mk = |v: Vec<(&str, &str)>| Config {
         name: "w".into(),
         include: vec![],

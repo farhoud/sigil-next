@@ -18,6 +18,8 @@ pub struct CompCfg {
     pub scope: Vec<String>,
     pub exclude: Vec<String>,
     pub boundary_exports: bool,
+    /// `exports: "boundary"` entrypoints (globs or literal paths); empty means the language default (`Lang::is_entry_default`).
+    pub entry: Vec<String>,
     pub strict: Strict,
 }
 
@@ -61,6 +63,7 @@ impl Config {
                         scope: strs(c.get("scope")),
                         exclude: strs(c.get("exclude")),
                         boundary_exports: c.get("exports").and_then(|e| e.as_str()) == Some("boundary"),
+                        entry: strs(c.get("entry")),
                         strict,
                     },
                 );

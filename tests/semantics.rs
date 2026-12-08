@@ -65,7 +65,7 @@ fn keys_are_reflow_immune_and_goal_decisions_never_stale() {
 
 #[test]
 fn nested_scope_ranking_and_ambiguity() {
-    let c = |scope: &str| CompCfg { scope: vec![scope.into()], exclude: vec![], boundary_exports: false, strict: Strict::Off };
+    let c = |scope: &str| CompCfg { scope: vec![scope.into()], exclude: vec![], boundary_exports: false, entry: vec![], strict: Strict::Off };
     let mk = |v: Vec<(&str, &str)>| Config {
         name: "w".into(),
         include: vec![],

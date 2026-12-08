@@ -975,10 +975,15 @@ fn finish(mut r: Report) -> Report {
     r
 }
 
-/// `exports: "boundary"`: index-file exports, or symbols imported by a file outside the component.
+/// `exports: "boundary"`: entrypoint exports (the configured `entry` list, else the language default), or symbols
+/// imported by a file outside the component.
 fn boundary(w: &World, c: &str, sym: &str) -> bool {
     let (f, n) = sym.split_once("::").unwrap_or((sym, ""));
-    if f.rsplit('/').next().map(|b| b.starts_with("index.")).unwrap_or(false) {
+    let entry = match w.cfg.comps.get(c).map(|cc| &cc.entry).filter(|e| !e.is_empty()) {
+        Some(list) => list.iter().any(|e| glob(e).is_match(f)),
+        None => w.code.get(f).is_some_and(|ff| ff.lang.is_entry_default(f)),
+    };
+    if entry {
         return true;
     }
     w.code
