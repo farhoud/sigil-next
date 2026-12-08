@@ -370,7 +370,7 @@ mod tests {
     }
 
     #[test]
-    fn each_titles_index_as_templates_and_non_literal_titles_do_not() {
+    fn each_and_non_literal_titles_do_not_index() {
         let src = "const t = \"x\";\nit.each([1, 2])(\"case %i\", () => {});\ndescribe.each([1])(\"suite %i\", () => { it(\"inside\", () => {}); });\ntest.each`a|b`(\"tagged\", () => {});\nit(t, () => {});\nit(\"a\" + \"b\", () => {});\nit(() => {});\nit();\ntest(\"ok\", () => {});\nit.each(rows)(t, () => {});\ndescribe.each(rows)(t, () => { it(\"hidden\", () => {}); });\n";
         let ff = extract("a.test.ts", src);
         assert_eq!(titles("a.test.ts", src), ["case %i", "suite %i > inside", "tagged", "ok"]);
