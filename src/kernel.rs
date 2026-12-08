@@ -5,8 +5,8 @@ use crate::config::{self, glob, Config, Strict};
 use crate::design::{Design, Facet};
 use crate::evidence;
 use crate::store::{self, Answer, Binding, Fact, IrRow, Proof, Prot, RatchetEntry, RowError, StateErr, Store, Target};
-use crate::extract::ts;
-use crate::extract::{load_code, FileFacts};
+use crate::extract::{load_code, FileFacts, Imp};
+use crate::resolve::{Resolution, Resolved, Tail};
 use crate::{sha_hex, Diag, Sev};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -31,6 +31,8 @@ pub struct World {
     pub proofs: BTreeMap<String, Proof>,
     pub files: Vec<String>,
     pub code: BTreeMap<String, FileFacts>,
+    /// One resolution per `(importing file, specifier)`: the only way the kernel maps a specifier to a file or package.
+    pub resolved: Resolved,
     pub file_comp: BTreeMap<String, String>,
     pub scope_diags: Vec<Diag>,
 }
@@ -47,6 +49,7 @@ impl World {
         state_errs.extend(e);
         let files = config::walk(root);
         let code = load_code(root, &files);
+        let resolved = Resolved::build(root, &files, &code);
         let (mut file_comp, mut scope_diags) = (BTreeMap::new(), vec![]);
         for f in code.keys() {
             match cfg.owner_of(f) {
@@ -69,6 +72,7 @@ impl World {
             proofs: st.proofs(),
             files,
             code,
+            resolved,
             file_comp,
             scope_diags,
         })
@@ -91,7 +95,7 @@ impl World {
             match self.code.get(&f) {
                 Some(ff) => {
                     parts.push(format!("{f}={}", ff.hash));
-                    q.extend(ff.imports.iter().filter_map(|i| ts::resolve(&f, &i.spec, &self.code)));
+                    q.extend(ff.imports.iter().filter_map(|i| self.resolved.file(&f, &i.spec).map(String::from)));
                 }
                 None => parts.push(format!("{f}={}", sha_hex(&[&std::fs::read_to_string(self.root.join(&f)).unwrap_or_default()]))),
             }
@@ -226,9 +230,14 @@ pub struct ImportEdge<'a> {
     pub from: String,
     /// Files walked from the component's own file to `from`, inclusive.
     pub path: Vec<String>,
-    pub imp: &'a crate::extract::Imp,
+    pub imp: &'a Imp,
     /// The resolved intra-repo file, if the specifier resolves to one.
     pub to: Option<String>,
+    /// The names bound in `to` (derived from the resolution's tail) and whether the whole module is bound.
+    pub names: Vec<String>,
+    pub star: bool,
+    /// The external package the specifier names, if it resolves to one.
+    pub package: Option<String>,
 }
 
 impl ImportEdge<'_> {
@@ -248,8 +257,12 @@ pub fn walk_imports<'a>(w: &'a World, comp: &str, stop_at_managed: bool) -> Vec<
     while let Some((f, path)) = q.pop_front() {
         let Some(ff) = w.code.get(&f) else { continue };
         for imp in &ff.imports {
-            let to = ts::resolve(&f, &imp.spec, &w.code);
-            out.push(ImportEdge { from: f.clone(), path: path.clone(), imp, to: to.clone() });
+            let (to, names, star) = match w.resolved.bound(&f, imp) {
+                Some(b) => (Some(b.file.to_string()), b.names, b.star),
+                None => (None, imp.names.clone(), imp.star),
+            };
+            let package = w.resolved.package(&f, &imp.spec).map(String::from);
+            out.push(ImportEdge { from: f.clone(), path: path.clone(), imp, to: to.clone(), names, star, package });
             let Some(g) = to else { continue };
             if w.file_comp.get(&g).map(|o| o != comp && stop_at_managed).unwrap_or(false) {
                 continue;
@@ -266,7 +279,7 @@ pub fn walk_imports<'a>(w: &'a World, comp: &str, stop_at_managed: bool) -> Vec<
 pub fn observed_targets(w: &World, comp: &str, prefixes: &BTreeSet<String>, stop_at_managed: bool) -> BTreeMap<String, Vec<String>> {
     let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for e in walk_imports(w, comp, stop_at_managed) {
-        if let Some(p) = ts::pkg_name(&e.imp.spec) {
+        if let Some(p) = &e.package {
             out.entry(format!("Pkg:{p}")).or_insert_with(|| [e.path.clone(), vec![e.imp.spec.clone()]].concat());
         }
         let Some(g) = &e.to else { continue };
@@ -305,7 +318,16 @@ pub fn resolve_symbol(w: &World, sym: &str) -> Option<SymDef> {
     fn go(w: &World, f: &str, n: &str, depth: usize) -> Option<SymDef> {
         let ff = w.code.get(f)?;
         if let Some((_, orig, spec)) = ff.reexports.iter().find(|r| r.0 == n) {
-            return if depth < 8 { go(w, &ts::resolve(f, spec, &w.code)?, orig, depth + 1) } else { None };
+            if depth >= 8 {
+                return None;
+            }
+            let Some(Resolution::File { file, tail }) = w.resolved.get(f, spec) else { return None };
+            let name = match tail {
+                Tail::Whole => orig.as_str(),
+                Tail::Symbol(n) => n.as_str(),
+                Tail::Module => return None,
+            };
+            return go(w, file, name, depth + 1);
         }
         let local = ff.exports.iter().find(|e| e.0 == n).map(|e| e.1.as_str()).unwrap_or(n);
         ff.defs.iter().find(|d| d.name == local).map(|d| SymDef { file: f.to_string(), name: d.name.clone(), h: d.h.clone() })
@@ -819,8 +841,8 @@ fn observed_visibility(w: &World, managed: &[&String], only: &[(Prot, Vec<String
                     Prot::Comp(p) if p == x => None,
                     Prot::Tag { comp, tag } if comp == x => {
                         let cls = &bound[&(comp.clone(), tag.clone())];
-                        let names = &e.imp.names;
-                        let star = e.imp.star || names.iter().any(|n| n == "*");
+                        let names = &e.names;
+                        let star = e.star || names.iter().any(|n| n == "*");
                         let prefix = format!("{g}::");
                         let hit = (star && exports.get(x).is_some_and(|s| s.iter().filter(|s| s.starts_with(&prefix)).any(|s| cls.contains(&uf.find(s)))))
                             || names.iter().any(|n| cls.contains(&uf.find(&format!("{prefix}{n}"))));
@@ -865,8 +887,8 @@ pub fn symbols(w: &World) -> Symbols {
             n.extend(ff.exports.iter().map(|e| e.0.clone()));
             n.extend(ff.reexports.iter().map(|e| e.0.clone()));
             for s in &ff.star_from {
-                if let Some(g) = ts::resolve(f, s, &w.code) {
-                    n.extend(names_of(w, &g, seen).into_iter().filter(|x| x != "default"));
+                if let Some(g) = w.resolved.file(f, s) {
+                    n.extend(names_of(w, g, seen).into_iter().filter(|x| x != "default"));
                 }
             }
         }
@@ -885,18 +907,27 @@ pub fn symbols(w: &World) -> Symbols {
             }
         }
         for (alias, orig, spec) in &ff.reexports {
+            let target = match w.resolved.get(f, spec) {
+                Some(Resolution::File { file, tail }) => Some((file.as_str(), tail)),
+                _ => None,
+            };
+            // A re-exported module is a namespace, not a symbol: it creates no export alias.
+            if matches!(target, Some((_, Tail::Module))) {
+                continue;
+            }
             exports.entry(c.clone()).or_default().insert(sym(alias));
-            if let Some(g) = ts::resolve(f, spec, &w.code) {
-                if w.file_comp.get(&g) == Some(c) && orig != "*" {
-                    uf.union(&sym(alias), &format!("{g}::{orig}"));
+            if let Some((g, tail)) = target {
+                let name = if let Tail::Symbol(n) = tail { n } else { orig };
+                if w.file_comp.get(g) == Some(c) && name != "*" {
+                    uf.union(&sym(alias), &format!("{g}::{name}"));
                 }
             }
         }
         for s in &ff.star_from {
-            if let Some(g) = ts::resolve(f, s, &w.code) {
-                for n in names_of(w, &g, &mut BTreeSet::new()).into_iter().filter(|n| n != "default") {
+            if let Some(g) = w.resolved.file(f, s) {
+                for n in names_of(w, g, &mut BTreeSet::new()).into_iter().filter(|n| n != "default") {
                     exports.entry(c.clone()).or_default().insert(sym(&n));
-                    if w.file_comp.get(&g) == Some(c) {
+                    if w.file_comp.get(g) == Some(c) {
                         uf.union(&sym(&n), &format!("{g}::{n}"));
                     }
                 }
@@ -949,7 +980,9 @@ fn boundary(w: &World, c: &str, sym: &str) -> bool {
     w.code
         .iter()
         .filter(|(g, _)| w.file_comp.get(*g).map(|o| o != c).unwrap_or(true))
-        .any(|(g, gf)| gf.imports.iter().any(|i| ts::resolve(g, &i.spec, &w.code).as_deref() == Some(f) && (i.star || i.names.iter().any(|x| x == n))))
+        .any(|(g, gf)| {
+            gf.imports.iter().filter_map(|i| w.resolved.bound(g, i)).any(|b| b.file == f && (b.star || b.names.iter().any(|x| x == n)))
+        })
 }
 
 /// Code fingerprint of a rule: hashes of its bound symbols (REFUTED tombstones die when this changes).

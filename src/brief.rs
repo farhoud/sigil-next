@@ -2,7 +2,6 @@
 use crate::challenge::{self, Challenge, ChallengeKind};
 use crate::kernel::{base_ir, check, rule_fp, stamped, Opts, World};
 use crate::store::{read_jsonl, write_jsonl, Answer, Binding, Fact, IrRow, Store};
-use crate::extract::ts;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -79,8 +78,8 @@ pub fn brief(w: &World, o: &BriefOpts) -> Result<String, String> {
     let mut rev: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for (f, ff) in &w.code {
         for i in &ff.imports {
-            if let Some(g) = ts::resolve(f, &i.spec, &w.code) {
-                rev.entry(g).or_default().insert(f.clone());
+            if let Some(g) = w.resolved.file(f, &i.spec) {
+                rev.entry(g.to_string()).or_default().insert(f.clone());
             }
         }
     }

@@ -3,8 +3,8 @@ use crate::config::{self};
 use crate::kernel::{self, Graph, World};
 use crate::lock;
 use crate::store::Store;
-use crate::extract::ts;
 use crate::extract::{load_code, FileFacts};
+use crate::resolve::Resolved;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::Duration;
@@ -26,10 +26,11 @@ pub struct MapReport {
 pub fn map(root: &Path, only: Option<&str>) -> MapReport {
     let files = config::walk(root);
     let code: BTreeMap<String, FileFacts> = load_code(root, &files);
+    let resolved = Resolved::build(root, &files, &code);
     let mut g: Graph = Graph::new();
     let mut fan_in: BTreeMap<String, usize> = BTreeMap::new();
     for (f, ff) in &code {
-        let outs: BTreeSet<String> = ff.imports.iter().filter_map(|i| ts::resolve(f, &i.spec, &code)).collect();
+        let outs: BTreeSet<String> = ff.imports.iter().filter_map(|i| resolved.file(f, &i.spec).map(String::from)).collect();
         for o in &outs {
             *fan_in.entry(o.clone()).or_default() += 1;
         }
@@ -42,7 +43,7 @@ pub fn map(root: &Path, only: Option<&str>) -> MapReport {
             file: f.clone(),
             exports: ff.exports.iter().map(|e| e.0.clone()).chain(ff.reexports.iter().map(|e| e.0.clone())).collect(),
             imports: g[f].iter().cloned().collect(),
-            pkgs: ff.imports.iter().filter_map(|i| ts::pkg_name(&i.spec)).collect::<BTreeSet<_>>().into_iter().collect(),
+            pkgs: ff.imports.iter().filter_map(|i| resolved.package(f, &i.spec).map(String::from)).collect::<BTreeSet<_>>().into_iter().collect(),
             fan_in: fan_in.get(f).copied().unwrap_or(0),
             fan_out: g[f].len(),
         })

@@ -1,0 +1,124 @@
+//! The resolution boundary: a per-language workspace resolver maps every raw specifier a file's facts mention to a repo
+//! file, an external package, an unresolved-local import or nothing. The kernel, `map`, `brief` and `sync` read only the
+//! precomputed [`Resolved`] table, so a new language is two impls and two registry lines (2A KTD2, KTD3).
+pub mod ts;
+
+use crate::extract::{FileFacts, Imp, Lang};
+use std::collections::BTreeMap;
+use std::path::Path;
+
+/// What a resolved specifier names inside the target file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Tail {
+    /// The specifier is the file itself; the bound names come from the import (TypeScript).
+    Whole,
+    /// The specifier names a module: treated like `import * as ns`.
+    Module,
+    /// The specifier ends at one definition of the file.
+    Symbol(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Resolution {
+    File { file: String, tail: Tail },
+    /// An external package, named as the ecosystem names it.
+    Package(String),
+    /// A specifier matching a configured local indicator that resolves to no file: counted and shown, never an edge.
+    UnresolvedLocal,
+    /// Builtins, assets, relative specifiers that match nothing, and specifiers no resolver claims.
+    Ignored,
+}
+
+/// A per-language resolver over all files plus the config it reads.
+pub trait Resolver {
+    fn lang(&self) -> Lang;
+    fn resolve(&self, from: &str, spec: &str) -> Resolution;
+    /// The language-native module id of a file (`crate::rooms` for Rust), for runner output mapping.
+    fn module_id(&self, _file: &str) -> Option<String> {
+        None
+    }
+}
+
+/// The only per-language resolver list.
+pub fn build_resolvers(root: &Path, files: &[String], code: &BTreeMap<String, FileFacts>) -> Vec<Box<dyn Resolver>> {
+    vec![Box::new(ts::TsResolver::new(root, files, code))]
+}
+
+/// The bound names an import contributes once resolved.
+pub struct Bound<'a> {
+    pub file: &'a str,
+    pub names: Vec<String>,
+    pub star: bool,
+}
+
+/// One [`Resolution`] per `(importing file, specifier)` drawn from `imports`, `reexports` and `star_from`.
+#[derive(Default)]
+pub struct Resolved {
+    table: BTreeMap<(String, String), Resolution>,
+    unresolved: Vec<(String, String)>,
+    resolvers: Vec<Box<dyn Resolver>>,
+}
+
+impl Resolved {
+    pub fn build(root: &Path, files: &[String], code: &BTreeMap<String, FileFacts>) -> Resolved {
+        let resolvers = build_resolvers(root, files, code);
+        let mut table = BTreeMap::new();
+        let mut unresolved = vec![];
+        for (f, ff) in code {
+            let Some(r) = resolvers.iter().find(|r| r.lang() == ff.lang) else { continue };
+            let specs = ff.imports.iter().map(|i| &i.spec).chain(ff.reexports.iter().map(|r| &r.2)).chain(ff.star_from.iter());
+            for spec in specs {
+                let key = (f.clone(), spec.clone());
+                if table.contains_key(&key) {
+                    continue;
+                }
+                let res = r.resolve(f, spec);
+                if res == Resolution::UnresolvedLocal {
+                    unresolved.push(key.clone());
+                }
+                table.insert(key, res);
+            }
+        }
+        unresolved.sort();
+        Resolved { table, unresolved, resolvers }
+    }
+
+    pub fn get(&self, from: &str, spec: &str) -> Option<&Resolution> {
+        self.table.get(&(from.to_string(), spec.to_string()))
+    }
+
+    /// The repo file a specifier resolves to.
+    pub fn file(&self, from: &str, spec: &str) -> Option<&str> {
+        match self.get(from, spec)? {
+            Resolution::File { file, .. } => Some(file),
+            _ => None,
+        }
+    }
+
+    pub fn package(&self, from: &str, spec: &str) -> Option<&str> {
+        match self.get(from, spec)? {
+            Resolution::Package(p) => Some(p),
+            _ => None,
+        }
+    }
+
+    /// The file an import lands in, with the names it binds there.
+    pub fn bound(&self, from: &str, imp: &Imp) -> Option<Bound<'_>> {
+        match self.get(from, &imp.spec)? {
+            Resolution::File { file, tail: Tail::Whole } => Some(Bound { file, names: imp.names.clone(), star: imp.star }),
+            Resolution::File { file, tail: Tail::Module } => Some(Bound { file, names: vec![], star: true }),
+            Resolution::File { file, tail: Tail::Symbol(n) } => Some(Bound { file, names: vec![n.clone()], star: false }),
+            _ => None,
+        }
+    }
+
+    /// Sorted `(file, specifier)` pairs that matched a local indicator but no file.
+    pub fn unresolved_local(&self) -> &[(String, String)] {
+        &self.unresolved
+    }
+
+    /// The language-native module id of `file`, from the resolver of its language.
+    pub fn module_id(&self, lang: Lang, file: &str) -> Option<String> {
+        self.resolvers.iter().find(|r| r.lang() == lang)?.module_id(file)
+    }
+}

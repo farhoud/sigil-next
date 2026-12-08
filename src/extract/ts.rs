@@ -1,7 +1,6 @@
 //! TypeScript/JS Tree-sitter extractor: exports, definitions, runtime imports, intra-repo re-exports,
 //! normalized-AST hashes (rename-immune) and deterministic challenge seeds (swallowed `catch`).
 use super::{file_hash, mk_def, text, Def, Extractor, FileFacts, Imp, Lang, TestDecl};
-use std::collections::BTreeMap;
 use tree_sitter::{Node, Parser};
 
 /// Joiner of a TypeScript test id's title path.
@@ -281,43 +280,6 @@ pub fn extract(path: &str, src: &str) -> FileFacts {
 }
 
 pub const EXTS: [&str; 8] = ["ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts"];
-
-/// Resolve a relative module specifier to an observed repo file.
-pub fn resolve(from: &str, spec: &str, files: &BTreeMap<String, FileFacts>) -> Option<String> {
-    if !spec.starts_with('.') {
-        return None;
-    }
-    let mut seg: Vec<&str> = from.split('/').collect();
-    seg.pop();
-    for s in spec.split('/') {
-        match s {
-            "." | "" => {}
-            ".." => {
-                seg.pop();
-            }
-            s => seg.push(s),
-        }
-    }
-    let base = seg.join("/");
-    let stem = ["js", "jsx", "mjs"].iter().find_map(|e| base.strip_suffix(&format!(".{e}"))).unwrap_or(&base).to_string();
-    let mut cands = vec![base.clone()];
-    for e in EXTS {
-        cands.push(format!("{stem}.{e}"));
-        cands.push(format!("{base}.{e}"));
-        cands.push(format!("{base}/index.{e}"));
-    }
-    cands.into_iter().find(|c| files.contains_key(c))
-}
-
-pub fn pkg_name(spec: &str) -> Option<String> {
-    const BUILTIN: [&str; 10] = ["fs", "path", "os", "crypto", "util", "events", "stream", "http", "url", "assert"];
-    if spec.starts_with('.') || spec.starts_with("node:") || BUILTIN.contains(&spec) {
-        return None;
-    }
-    let mut p = spec.split('/');
-    let a = p.next()?;
-    Some(if a.starts_with('@') { format!("{a}/{}", p.next().unwrap_or("")) } else { a.to_string() })
-}
 
 #[cfg(test)]
 mod tests {
