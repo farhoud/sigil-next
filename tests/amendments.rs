@@ -383,7 +383,10 @@ fn tested_by_missing_file_is_broken() {
 fn tested_by_each_and_substitution_titles_are_not_indexed() {
     let ws = base("tb-dynamic");
     ws.write(BOOKING_TEST, "const n = 1;\nit.each([1, 2])(\"case %i\", () => {});\ntest(`with ${n}`, () => {});\ntest(`plain`, () => {});\n");
+    // 2A KD11: a parameterized template title is indexed; a substitution title is still not
     bind_test(&ws, &format!("{BOOKING_TEST}::case %i"));
+    assert!(broken_tests(&ws).is_empty(), "the `.each` template title is found: {:?}", broken_tests(&ws));
+    bind_test(&ws, &format!("{BOOKING_TEST}::with ${{n}}"));
     assert_eq!(broken_tests(&ws).len(), 1);
     let ws = base("tb-tpl-ok");
     ws.write(BOOKING_TEST, "test(`plain`, () => {});\n");
