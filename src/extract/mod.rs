@@ -116,6 +116,24 @@ pub trait Extractor: Sync {
 
 static EXTRACTORS: [&dyn Extractor; 2] = [&ts::TsExtractor, &rust::RustExtractor];
 
+/// A Rust `use` inside an inline module carries its module chain in the spec (`in:a::b;crate::x`) so the resolver can
+/// start `self::` and `super::` from the right module. The extractor encodes and the resolver decodes through this pair.
+pub fn scope_spec(chain: &[String], path: &str) -> String {
+    if chain.is_empty() {
+        path.to_string()
+    } else {
+        format!("in:{};{path}", chain.join("::"))
+    }
+}
+
+/// The inline-module chain and the specifier as written; a spec without a scope prefix has an empty chain.
+pub fn split_scope_spec(spec: &str) -> (Vec<String>, &str) {
+    match spec.strip_prefix("in:").and_then(|r| r.split_once(';')) {
+        Some((chain, path)) => (chain.split("::").map(String::from).collect(), path),
+        None => (vec![], spec),
+    }
+}
+
 /// The extractor that claims `path`, if any. One language per file.
 pub fn extractor_for(path: &str) -> Option<&'static dyn Extractor> {
     EXTRACTORS.iter().copied().find(|e| e.claims(path))

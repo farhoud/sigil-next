@@ -171,13 +171,13 @@ fn a_super_glob_in_an_inline_tests_module_is_a_dropped_self_edge() {
         "inline-super",
         &[
             ("Cargo.toml", APP),
-            ("src/lib.rs", "mod a;\npub fn top() {}\n#[cfg(test)]\nmod tests {\n    use super::*;\n}\n"),
+            ("src/lib.rs", "mod a;\npub fn top() {}\nmod inner {\n    use super::*;\n}\n"),
             ("src/a/mod.rs", "pub mod b;\npub fn parent_item() {}\n"),
             ("src/a/b.rs", "use super::*;\n"),
         ],
     );
     let r = resolved(&ws);
-    assert_eq!(r.get("src/lib.rs", "in:tests;super"), Some(&Resolution::Ignored), "the enclosing file is a self-edge, never unresolved");
+    assert_eq!(r.get("src/lib.rs", "in:inner;super"), Some(&Resolution::Ignored), "the enclosing file is a self-edge, never unresolved");
     assert_eq!(r.get("src/a/b.rs", "super"), Some(&module("src/a/mod.rs")));
     let m = map_of(&ws);
     assert!(m.contains("dependency SCCs: none"), "{m}");
@@ -273,6 +273,33 @@ fn a_mod_declaration_alone_is_no_edge_so_a_hub_crate_has_no_cycle() {
 }
 
 // ---- unresolved-local ----
+
+#[test]
+fn inline_module_scope_never_shows_in_unresolved_output() {
+    let ws = plain("unresolved-inline", &[("Cargo.toml", APP), ("src/lib.rs", "mod inner {\n    use crate::nope::Y;\n    use super::gone::Z;\n}\n")]);
+    let r = resolved(&ws);
+    let u: Vec<&str> = r.unresolved_local().iter().map(|x| x.1.as_str()).collect();
+    assert_eq!(u, ["crate::nope::Y", "super::gone::Z"]);
+    let m = map_of(&ws);
+    assert!(m.contains("unresolved: crate::nope::Y, super::gone::Z"), "{m}");
+    assert!(!m.contains("in:"), "{m}");
+}
+
+#[test]
+fn test_only_imports_do_not_create_edges_or_cycles() {
+    let ws = plain(
+        "test-only-uses",
+        &[
+            ("Cargo.toml", APP),
+            ("src/lib.rs", "mod rooms;\nmod billing;\n"),
+            ("src/rooms/mod.rs", "pub fn room() {}\n#[cfg(test)]\nmod tests {\n    use crate::billing::Invoice;\n    #[test]\n    fn t() {}\n}\n"),
+            ("src/billing/mod.rs", "use crate::rooms::room;\npub struct Invoice;\n"),
+        ],
+    );
+    let m = map_of(&ws);
+    assert!(m.contains("dependency SCCs: none"), "{m}");
+    assert!(m.contains("src/rooms/mod.rs\n  exports: room\n  imports: -\n"), "{m}");
+}
 
 #[test]
 fn unresolved_paths_are_local_indicators_and_never_packages() {

@@ -197,10 +197,7 @@ impl RustResolver {
     }
 
     fn resolve_path(&self, from: &str, spec: &str) -> Resolution {
-        let (scope, path) = match spec.strip_prefix("in:").and_then(|r| r.split_once(';')) {
-            Some((chain, path)) => (chain.split("::").map(String::from).collect::<Vec<_>>(), path),
-            None => (vec![], spec),
-        };
+        let (scope, path) = crate::extract::split_scope_spec(spec);
         let segs: Vec<&str> = path.split("::").collect();
         let Some((root, fpath)) = self.owner.get(from) else { return Resolution::Ignored };
         let here: Vec<String> = [fpath.clone(), scope].concat();

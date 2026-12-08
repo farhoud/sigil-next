@@ -99,12 +99,13 @@ impl Resolved {
                 }
                 let res = r.resolve(f, spec);
                 if res == Resolution::UnresolvedLocal {
-                    unresolved.push(key.clone());
+                    unresolved.push((f.clone(), crate::extract::split_scope_spec(spec).1.to_string()));
                 }
                 table.insert(key, res);
             }
         }
         unresolved.sort();
+        unresolved.dedup();
         Resolved { table, unresolved, resolvers }
     }
 

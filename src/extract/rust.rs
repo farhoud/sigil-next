@@ -165,6 +165,18 @@ fn type_name(n: Node, src: &str) -> String {
     }
 }
 
+/// A trait as an impl qualifier: its last path segment plus any generic arguments, whitespace removed.
+fn trait_label(n: Node, src: &str) -> String {
+    let name = type_name(n, src);
+    match n.kind() {
+        "generic_type" => match n.child_by_field_name("type_arguments") {
+            Some(args) => format!("{name}{}", text(args, src).split_whitespace().collect::<String>()),
+            None => name,
+        },
+        _ => name,
+    }
+}
+
 /// One leaf of a `use` tree.
 struct Leaf {
     path: Vec<String>,
@@ -269,13 +281,15 @@ impl Cx<'_> {
                         self.define(qualified(chain, text(n, src)), n, item, is_exported(item, src));
                     }
                 }
-                self.scan_uses(item, chain);
+                if !(gated || a.test) {
+                    self.scan_uses(item, chain);
+                }
             }
             "struct_item" | "enum_item" | "trait_item" | "type_item" | "union_item" | "const_item" | "static_item" => {
                 if let (false, Some(n)) = (gated, item.child_by_field_name("name")) {
                     self.define(qualified(chain, text(n, src)), n, item, is_exported(item, src));
                 }
-                if item.kind() == "trait_item" {
+                if item.kind() == "trait_item" && !gated {
                     self.scan_uses(item, chain);
                 }
             }
@@ -283,7 +297,9 @@ impl Cx<'_> {
                 if !gated {
                     self.impl_item(item, chain);
                 }
-                self.scan_uses(item, chain);
+                if !gated {
+                    self.scan_uses(item, chain);
+                }
             }
             "mod_item" => {
                 let Some(n) = item.child_by_field_name("name") else { return };
@@ -301,7 +317,7 @@ impl Cx<'_> {
                     chain.pop();
                 }
             }
-            "use_declaration" => self.use_decl(item, chain),
+            "use_declaration" if !gated => self.use_decl(item, chain),
             _ => {}
         }
     }
@@ -309,10 +325,13 @@ impl Cx<'_> {
     fn impl_item(&mut self, item: Node, chain: &[String]) {
         let src = self.src;
         let Some(ty) = item.child_by_field_name("type").map(|t| type_name(t, src)) else { return };
-        let tr = item.child_by_field_name("trait").map(|t| type_name(t, src));
-        let (base, trait_exported) = match &tr {
-            Some(t) => (format!("<{ty} as {t}>"), !STD_TRAITS.contains(&t.as_str()) || self.local_traits.contains(t)),
-            None => (ty, false),
+        let trait_node = item.child_by_field_name("trait");
+        let tr = trait_node.map(|t| type_name(t, src));
+        // Generic arguments stay in the qualifier so `impl From<A> for E` and `impl From<B> for E` are distinct definitions.
+        let label = trait_node.map(|t| trait_label(t, src));
+        let (base, trait_exported) = match (&tr, &label) {
+            (Some(t), Some(l)) => (format!("<{ty} as {l}>"), !STD_TRAITS.contains(&t.as_str()) || self.local_traits.contains(t)),
+            _ => (ty, false),
         };
         let Some(body) = item.child_by_field_name("body") else { return };
         let mut c = body.walk();
@@ -356,10 +375,9 @@ impl Cx<'_> {
         let public = is_exported(item, src);
         let mut leaves = vec![];
         use_leaves(arg, &[], src, &mut leaves);
-        let scope = if chain.is_empty() { String::new() } else { format!("in:{};", chain.join("::")) };
         for l in leaves {
             let Some(last) = l.path.last().cloned() else { continue };
-            let spec = format!("{scope}{}", l.path.join("::"));
+            let spec = super::scope_spec(chain, &l.path.join("::"));
             if l.star {
                 self.ff.imports.push(Imp { spec: spec.clone(), names: vec![], star: true });
                 if public {
@@ -455,7 +473,7 @@ mod tests {
         let src = "mod inner { pub fn helper() {} pub mod deep { pub fn d() {} } }\npub struct Booking<T>(T);\nimpl<T> Booking<T> { pub fn get(&self) {} }\nimpl<T> From<T> for Booking<T> { fn from(t: T) -> Self { Booking(t) } }\nimpl<T> Iterator for Booking<T> { type Item = T; fn next(&mut self) -> Option<T> { None } }\n";
         let ff = ex("src/lib.rs", src);
         assert_eq!(exports(&ff), ["inner::helper", "inner::deep::d", "Booking", "Booking::get"]);
-        assert_eq!(names(&ff), ["inner::helper", "inner::deep::d", "Booking", "Booking::get", "<Booking as From>::from", "<Booking as Iterator>::next"]);
+        assert_eq!(names(&ff), ["inner::helper", "inner::deep::d", "Booking", "Booking::get", "<Booking as From<T>>::from", "<Booking as Iterator>::next"]);
     }
 
     #[test]
@@ -525,8 +543,31 @@ mod tests {
 
     #[test]
     fn inline_module_scope_travels_on_the_specifier() {
-        let ff = ex("src/lib.rs", "use super::*;\n#[cfg(test)]\nmod tests {\n    use super::*;\n    use crate::x::y;\n}\n");
-        assert_eq!(imps(&ff), [("super".into(), true), ("in:tests;super".into(), true), ("in:tests;crate::x::y".into(), false)]);
+        let ff = ex("src/lib.rs", "use super::*;\nmod inner {\n    use super::*;\n    use crate::x::y;\n}\n");
+        assert_eq!(imps(&ff), [("super".into(), true), ("in:inner;super".into(), true), ("in:inner;crate::x::y".into(), false)]);
+    }
+
+    #[test]
+    fn scope_encoding_round_trips_through_one_pair() {
+        let chain = vec!["a".to_string(), "b".to_string()];
+        assert_eq!(crate::extract::scope_spec(&chain, "super::x"), "in:a::b;super::x");
+        assert_eq!(crate::extract::split_scope_spec("in:a::b;super::x"), (chain, "super::x"));
+        assert_eq!(crate::extract::split_scope_spec("crate::x"), (vec![], "crate::x"));
+        assert_eq!(crate::extract::scope_spec(&[], "crate::x"), "crate::x");
+    }
+
+    #[test]
+    fn test_only_uses_are_not_runtime_imports() {
+        let src = "use crate::real;\n#[cfg(test)]\nmod tests {\n    use crate::billing::Invoice;\n    #[test]\n    fn t() { use crate::fixture::F; }\n}\n#[test]\nfn top() { use crate::other::O; }\n#[cfg(test)]\nuse crate::gated::G;\n";
+        let ff = ex("src/lib.rs", src);
+        assert_eq!(imps(&ff), [("crate::real".into(), false)]);
+    }
+
+    #[test]
+    fn distinct_generic_trait_impls_stay_distinct_definitions() {
+        let src = "pub struct E;\nimpl From<u8> for E { fn from(_: u8) -> Self { E } }\nimpl From<String> for E { fn from(_: String) -> Self { E } }\nimpl Handler<Vec<u8>> for E { fn handle(&self) {} }\n";
+        let ff = ex("src/lib.rs", src);
+        assert_eq!(names(&ff), ["E", "<E as From<u8>>::from", "<E as From<String>>::from", "<E as Handler<Vec<u8>>>::handle"]);
     }
 
     #[test]
