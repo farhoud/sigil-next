@@ -25,7 +25,7 @@ This Olog defines the exact, empirically validated mathematical model of Sigil v
 | **Comp** | `CompId` | *a declared Sigil component* | Case-sensitive in `.sigil` per `sigil-reference.md` |
 | **Tag** | `TagId = (CompId, String)` | *a domain concept defined with `*...*` or `Group { ... }`* | Always owned by one `Comp`; whitespace-normalized canonical spelling, case-insensitively unique per `Comp`, resolved via `crates/sigil-core` paragraph tokenizer |
 | **Rule** | `RuleId = (CompId, String)` | *a verifiable behavioral rule, constraint, or scenario* | Emitted for test-assertable constraints; stable ID preserved across edits |
-| **Sym** | `SymId` | *a qualified code symbol (`rel/path::Scope::name`)* | Quotiented by intra-component re-exports (`Sym/~`) via union-find |
+| **Sym** | `SymId` | *a qualified code symbol (`rel/path::<qualified_name>`, with the language's own scope separator)* | Quotiented by intra-component re-exports (`Sym/~`) via union-find |
 | **Target** | `Target` | *a dependency or visibility target* | Coproduct `TComp(Comp) + TTag(Tag) + TPath(Prefix) + TPkg(Pkg)` |
 | **Test** | `TestId` | *a canonical executable test case* | Dual-keyed to Rust / Python / TS runners |
 
@@ -113,7 +113,7 @@ Let `d_dep⁺` be the transitive closure of `uses ∪ depends|_{TComp}` (includi
 
 ### Law 3 — Binding, Probe & Ratcheted Export Coverage
 For every managed component $c$:
-1. **Forward Soundness:** Every `Exposes(tag)` with `Implements(tag, s)` must satisfy `i_exports(c, s)`; every `Rule` bound to `s` (for a tag owned by $c$ or via `ImplementsRule`) must satisfy `i_defines(c, s)`; every `TestedBy(r, t)` must exist on disk (`BrokenBinding`, `Err`). A test id is `file::<describe > ... > it>` and must equal a title path in the test index built from the parsed test file (exact match; a bare leaf of a nested test, or a title only in a comment or string, is `BrokenBinding`). Managed `Exposes(tag)` with no `Implements` binding yet emits pinned `ObligationUnbindable` (`Warn`, never `Err`).
+1. **Forward Soundness:** Every `Exposes(tag)` with `Implements(tag, s)` must satisfy `i_exports(c, s)`; every `Rule` bound to `s` (for a tag owned by $c$ or via `ImplementsRule`) must satisfy `i_defines(c, s)`; every `TestedBy(r, t)` must exist on disk (`BrokenBinding`, `Err`). A test id is `file::<describe > ... > it>` (Rust: the file-relative qualified path, `file::tests::name`; `it.each`/`describe.each` are indexed under their template titles) and must equal a title path in the test index built from the parsed test file (exact match; a bare leaf of a nested test, or a title only in a comment or string, is `BrokenBinding`). Managed `Exposes(tag)` with no `Implements` binding yet emits pinned `ObligationUnbindable` (`Warn`, never `Err`).
 2. **Fail-Closed Anchor & Probe Soundness:** Every `Anchor` fingerprint must match disk, and every `Probe { glob, pattern, expect }` must match ≥1 file (an invalid glob matches none) AND satisfy `present`/`absent` (`AnchorLost`, `Err`).
 3. **Reverse Completeness (Ratcheted):** Every `i_exports(c, s)` must be covered by an active `Claim` owned by $c$, a valid `Waives(c, s, g)`, `exclude`, or a frozen `RatchetBaseline` entry (`UnexplainedExport`: `Err` for new exports under `ratchet` or `strict: true`, `0` noise for frozen baseline; vanished baseline items emit `WaiverObsolete`).
 

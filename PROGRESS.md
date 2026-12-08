@@ -1,8 +1,8 @@
 # Sigil v2 Implementation Progress
 
 **Spec Baseline:** [DESIGN.md](./DESIGN.md) v0.5 · [OLOG.md](./OLOG.md) v0.5 · [PROBLEM.md](./PROBLEM.md) · [VALIDATION_REPORT.md](./VALIDATION_REPORT.md)  
-**Current Stage:** Phase 1A and Phase 1B implemented on `feat/sigil-core-frontend` (1B `U1–U12` landed; 383 tests green, clippy `-D warnings` clean) → **Phase 2 not started**  
-**Last Updated:** 2026-12-07
+**Current Stage:** Phase 1A, 1B & **2A Done** (465 tests green, clippy `-D warnings` and `cargo fmt --check` clean); **2B and 2C plans finalized → Ready to Build 2B**  
+**Last Updated:** 2026-12-08
 
 > **Update Protocol:** Check off `[x]` only after code + tests land and pass `cargo test` and `cargo clippy --all-targets -- -D warnings`. Record exact test counts and command evidence in the [Session Log](#session-log).
 
@@ -15,7 +15,9 @@
 | **Phase 0** | Design, 3-Fork Bakeoff, Core Spike & Spikes A–E | **Done** | Specs locked at v0.5; 11/11 spike tests pass; Kill Ledger settled |
 | **Phase 1A** | Vendored `crates/sigil-core` (`src/v2/`), Tokenized Tags & Canonical `sigil fmt` | **Done** | [1A Plan](./docs/plans/2026-12-07-1452-feat-sigil-core-frontend-plan.md) (`U1–U14`, `KTD1–KTD14`, `ce-doc-review` passed) |
 | **Phase 1B** | Engine Amendments (`store`/`kernel`/`sync`/`brief`) & Folded Spike Cleanup | **Done** (branch `feat/sigil-core-frontend`) | [1B Plan](./docs/plans/2026-12-07-1501-feat-sigil-engine-amendments-plan.md) (`U1–U13`, `KTD1–KTD18`, `ce-doc-review` passed); 20 gated diagnostics each with a triggering test; 383 tests, clippy clean |
-| **Phase 2** | Multi-Language Extractors (TS/Rust/Python), `ast.json` Cache & `sigil test --` | **Not Started** | 3-lang unit/integration tests + ≥50-file brownfield `map`/`ratchet` stress test |
+| **Phase 2A** | `Extractor`/`Resolver` Two-Stage Layer, TS Completion & Rust Extractor | **Done** (branch `feat/sigil-core-frontend`) | [2A Plan](./docs/plans/2026-12-08-1036-feat-sigil-extraction-layer-ts-rust-plan.md) (`U1–U9`, `KTD1–KTD14`, `ce-doc-review` passed); AE1–AE8 each with a passing test; 465 tests, clippy clean; only the two `.each` tests named in KD11 changed an expectation |
+| **Phase 2B** | Python Extractor, Racily-Clean `ast.json` Cache & Brownfield Stress Gate | **Ready to Build** | [2B Plan](./docs/plans/2026-12-08-1044-feat-sigil-python-cache-stress-plan.md) (`U1–U9`, `AE1–AE11`, `ce-doc-review` passed) |
+| **Phase 2C** | Executable Test Proof Wrapper (`sigil test -- <cmd>`) & 21-Code Gate | **Ready to Build** | [2C Plan](./docs/plans/2026-12-08-1048-feat-sigil-test-runner-proofs-plan.md) (`U1–U9`, `KTD1–KTD18`, reviewed & finalized) |
 | **Phase 3** | `sigil brief --git-diff`, Call-Graph Blast, `sigil init`, `waive` & `merge-driver` | **Not Started** | Git range diff tests + 3-way JSONL merge-driver conflict tests |
 | **Phase 4** | 2 Stateless Skills (`<80` lines) & Self-Hosting Dogfood | **Not Started** | Real-LLM unseen-design compile + `sigil check` green on `sigil-v2` itself |
 
@@ -89,15 +91,20 @@
 
 ## Phase 2 — Multi-Language Extractors, `ast.json` Cache & `sigil test --`
 
-- [ ] **Extractor trait + TypeScript/JS extractor (`src/extract/ts.rs`):** Introduce the `Extractor` trait (deferred from Phase 1 under Rule of Two once Rust arrives) and complete TS (`tsconfig.json` `baseUrl`/`paths`, qualified `Class.method` `SymId`s, `export =`, dynamic `import()`).
-- [ ] **Rust extractor (`src/extract/rust.rs`):** `Cargo.toml` workspace/crate resolution, `mod`/`pub` visibility, `#[cfg(test)]` test discovery, and stdlib trait filter.
+> **Finalized Implementation Plans (Ordered `2A → 2B → 2C`):**
+> - **2A (Extraction Layer, TS Completion & Rust):** [docs/plans/2026-12-08-1036-feat-sigil-extraction-layer-ts-rust-plan.md](./docs/plans/2026-12-08-1036-feat-sigil-extraction-layer-ts-rust-plan.md) (`R1–R20`, `AE1–AE8`, `KTD1–KTD14`, `U1–U9`)
+> - **2B (Python, `ast.json` Cache & Stress Gate):** [docs/plans/2026-12-08-1044-feat-sigil-python-cache-stress-plan.md](./docs/plans/2026-12-08-1044-feat-sigil-python-cache-stress-plan.md) (`R1–R18`, `AE1–AE11`, `U1–U9`)
+> - **2C (`sigil test -- <cmd>` & Proofs):** [docs/plans/2026-12-08-1048-feat-sigil-test-runner-proofs-plan.md](./docs/plans/2026-12-08-1048-feat-sigil-test-runner-proofs-plan.md) (`R1–R17`, `AE1–AE15`, `KTD1–KTD18`, `U1–U9`)
+
+- [x] **Extractor trait + TypeScript/JS extractor (`src/extract/{mod,ts}.rs`, `src/resolve/{mod,ts,jsonc}.rs`):** `Extractor` and `Resolver` traits with one resolution table read by the kernel, `map`, `brief` and `sync` (`tests/extraction_boundary.rs`); TS completed (`tsconfig.json` `baseUrl`/`paths`/`extends`, qualified `Class.method` `SymId`s, `export =`, literal dynamic `import()`, `.each` tests, per-language `exports: "boundary"` entrypoints with a real `entry` key, unresolved-local signal in `map` and `check`).
+- [x] **Rust extractor (`src/extract/rust.rs`, `src/resolve/{cargo,rust}.rs`):** `Cargo.toml` workspace/crate resolution, module tree from `mod` declarations, `pub`/`pub(crate)`/`pub(in path)` visibility, `#[test]` and `#[<path>::test]` discovery, stdlib trait filter, `Type::method` and `<Type as Trait>::method` `SymId`s.
 - [ ] **Python extractor (`src/extract/py.rs`):** `pyproject.toml` (`src/` roots), `__all__` boundary exports, `if TYPE_CHECKING:` handling, and `pytest` test discovery.
 - [ ] **Two-stage racily-clean cache (`.sigil/cache/ast.json`):** Per-file raw syntax facts + `norm_ast_hash` with `mtime_ns + 2s <= indexed_at_ns` guard + orphan GC.
 - [ ] **Test runner wrapper (`sigil test -- <cmd>`):** Parse `cargo nextest` JSON, `pytest` JSON, Vitest/Jest JSON, and JUnit XML → `.sigil/cache/proofs.json` keyed by dual-key `TestId` + `dep_closure_hash` (100% pass for parameterized tests; `AmbiguousTestMatch` fails closed).
 - [ ] **Brownfield stress test:** Run `sigil map` + `sigil ratchet` on a real ≥50-file TS or Rust repo and verify speed, zero noise on frozen baseline, and 0 crashes.
 
 ### Phase 2 Acceptance Gate
-- [ ] Cross-language integration tests pass for TS, Rust, and Python fixtures (exports, imports, re-exports, `TestedBy` → `Proven`/`Refuted`/`Unrun`).
+- [ ] Cross-language integration tests pass for TS, Rust, and Python fixtures (exports, imports, re-exports, `TestedBy` → `Proven`/`Refuted`/`Unrun`). *(TS and Rust done in `tests/cross_language.rs` against hand-written `proofs.json`; Python is 2B.)*
 - [ ] Cache invalidation test verifies racily-clean `ast.json` rebuilds on edit and skips unchanged files.
 - [ ] `cargo test && cargo clippy --workspace --all-targets -- -D warnings` exits 0.
 
@@ -132,6 +139,12 @@
 
 ## Session Log
 
+- **2026-12-08 — Phase 2A Implemented (`U1–U9`) on branch `feat/sigil-core-frontend`:**
+  - Landed in 9 unit commits plus one `cargo fmt` commit (`4fc0983` extraction boundary through `a05f876` cross-language proofs): `src/extract/{mod,ts,rust}.rs`, `src/resolve/{mod,ts,rust,cargo,jsonc}.rs`; `src/ts.rs` is gone and no `sigil::ts` path remains. New dependencies: `tree-sitter-rust` 0.23 and `toml` 0.8 (`Cargo.lock` gained only those and their dependencies).
+  - Evidence: `cargo test --workspace` → 465 passed, 0 failed (`sigil-core` 221; root 244: lib 55, adapter 8, amendments 55, cross_language 8, diagnostics 40, entrypoints 3, extraction_boundary 1, fmt 12, frontend_delta 1, lock 13, rust_resolution 16, semantics 4, slotted 8, ts_resolution 14, ts_symbols 6); `cargo clippy --workspace --all-targets -- -D warnings` and `cargo fmt --check` exit 0. The pre-2A run on this branch showed 389 passing, and the only existing expectations that changed are the two KD11 `.each` tests (`each_and_non_literal_titles_do_not_index` in `src/extract/ts.rs` and `tested_by_each_and_substitution_titles_are_not_indexed` in `tests/amendments.rs`, both names kept). `adapter.rs` and `semantics.rs` gained `entry: vec![]` on their `CompCfg` literals with no assertion change.
+  - Behavior added: a `tsconfig.json` alias or `baseUrl` import now adds the component edge (before 2A `@/rooms/api` was a package and every check passed); a configured-local import that resolves to no file is counted (`unresolved local imports: N` after `summary:`, `unresolved_local` array always in `check --json`, `  unresolved:` per file in `map`) and never an edge, a package or an error; `Class.method` is a bindable symbol; `it.each`/`describe.each` titles are indexed; `.rs` files are analyzed (`Booking::approve`, `<Booking as Extractor>::extract`, `src/booking.rs::tests::rejects_overlap`); `DESIGN.md` §6.1 and `OLOG.md` now read `rel/path::<qualified_name>` with a language-native scope separator.
+  - Decisions taken inside the plan's latitude: a `#[test]` function is a test declaration and not also a definition; `mod x;` still registers the module for `cfg(test)` files; the asset exemption in R18 applies to local-indicator misses (a bare `pkg/styles.css` stays a package, as before); `pub use` aliases inside an inline module are qualified by the module chain like definitions.
+  - Not done: Python extractor, the `ast.json` cache and the brownfield stress test (2B), `sigil test --` (2C), and the Phase 2 acceptance items for Python and the cache stay unchecked. Nothing was written under `../sigil`.
 - **2026-12-07 — Phase 1B Implemented (`U1–U12`) and Documentation Aligned (`U13`) on branch `feat/sigil-core-frontend`:**
   - Landed in 12 commits (`aa5965b` store schema and typed row errors through `9727553` diagnostic coverage ledger): `src/evidence.rs` (fabrication matcher), `src/challenge.rs` (one producer for rule-bound `catch` seeds and `erosion:<Comp>`), `src/lock.rs` (workspace write lock), the kernel split of vocabulary `uses` from code dependencies with `Kernel` exemption and observed `OnlyImporter`, the test-title index on `FileFacts`, the `brief` blocking list, the `rules:` line, the pack header and per-symbol bind snapshots.
   - Evidence: `cargo test --workspace` → 383 passed, 0 failed (`sigil-core` 221; root 162: lib 27, adapter 8, amendments 53, diagnostics 37, fmt 12, frontend_delta 1, lock 13, semantics 4, slotted 7); `cargo clippy --workspace --all-targets -- -D warnings` exits 0; `cargo fmt --check` clean. The 11 spike tests (`slotted` 7 + `semantics` 4) pass with only the re-pins named in the plan's KTD17 ledger.
