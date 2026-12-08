@@ -402,7 +402,18 @@ mod tests {
         let names: Vec<&str> = ff.defs.iter().map(|d| d.name.as_str()).collect();
         assert_eq!(
             names,
-            ["BookingService", "BookingService.approve", "BookingService.create", "BookingService.size", "Plain", "Plain.go", "Dflt", "Dflt.run", "Abs", "Abs.real"]
+            [
+                "BookingService",
+                "BookingService.approve",
+                "BookingService.create",
+                "BookingService.size",
+                "Plain",
+                "Plain.go",
+                "Dflt",
+                "Dflt.run",
+                "Abs",
+                "Abs.real"
+            ]
         );
         assert_eq!(ff.exports.iter().map(|e| e.0.as_str()).collect::<Vec<_>>(), ["BookingService", "Dflt"], "methods are never exports");
     }

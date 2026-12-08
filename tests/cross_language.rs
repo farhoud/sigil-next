@@ -50,7 +50,10 @@ fn ts() -> Flavor {
             ("src/rooms/impl.ts", "export function markRoomArchived() { return 1; }\nfunction helper() { return 2; }\nexport const used = helper;\n"),
             ("src/booking/b.ts", "import { markRoomArchived } from \"@/rooms/impl\";\nexport function book() { return markRoomArchived(); }\n"),
             ("src/calendar/c.ts", "import { markRoomArchived } from \"../rooms/impl\";\nexport function slot() { return markRoomArchived(); }\n"),
-            ("tests/booking.test.ts", "import { book } from \"../src/booking/b\";\ndescribe.each([1])(\"window %i\", () => { it(\"ok\", () => { book(); }); });\n"),
+            (
+                "tests/booking.test.ts",
+                "import { book } from \"../src/booking/b\";\ndescribe.each([1])(\"window %i\", () => { it(\"ok\", () => { book(); }); });\n",
+            ),
         ],
         tag_sym: "src/rooms/impl.ts::markRoomArchived",
         test_id: "tests/booking.test.ts::window %i > ok",
@@ -88,7 +91,9 @@ fn base(f: &Flavor, tag: &str) -> Ws {
         for (p, text) in &f.files {
             ws.write(p, text);
         }
-        ws.config_components(json!({"Rooms": {"scope": ["src/rooms/**"]}, "Booking": {"scope": ["src/booking/**"]}, "Calendar": {"scope": ["src/calendar/**"]}}));
+        ws.config_components(
+            json!({"Rooms": {"scope": ["src/rooms/**"]}, "Booking": {"scope": ["src/booking/**"]}, "Calendar": {"scope": ["src/calendar/**"]}}),
+        );
         let st = ws.compile(&golden, &|_, _, _| None);
         assert_eq!(st.fallbacks, 0, "{st:?}");
         ws.root
@@ -151,7 +156,14 @@ fn a_changed_test_file_stales_its_proof_in_both_languages() {
         write_proof(&ws, f.test_id, Some("Pass"));
         assert_eq!(ws.check(&[]).rule("Booking:r_booking"), "Proven", "{}", f.name);
         let file = f.test_id.split("::").next().unwrap();
-        ws.write(file, &format!("{}\n// not a comment-only change: new code follows\n{}", ws.read(file), if f.name == "ts" { "const added = 1;\n" } else { "fn added() {}\n" }));
+        ws.write(
+            file,
+            &format!(
+                "{}\n// not a comment-only change: new code follows\n{}",
+                ws.read(file),
+                if f.name == "ts" { "const added = 1;\n" } else { "fn added() {}\n" }
+            ),
+        );
         assert_eq!(ws.check(&[]).rule("Booking:r_booking"), "Unrun", "{}: a proof of the old file proves nothing", f.name);
     }
 }
@@ -187,8 +199,12 @@ fn single(tag: &str, files: &[(&str, &str)], comp_cfg: Value) -> Ws {
 }
 
 fn unexplained(ws: &Ws) -> Vec<String> {
-    let mut v: Vec<String> =
-        ws.check(&[]).of("UnexplainedExport").into_iter().filter_map(|d| d.2.strip_prefix("export ").and_then(|m| m.split(" is not").next()).map(String::from)).collect();
+    let mut v: Vec<String> = ws
+        .check(&[])
+        .of("UnexplainedExport")
+        .into_iter()
+        .filter_map(|d| d.2.strip_prefix("export ").and_then(|m| m.split(" is not").next()).map(String::from))
+        .collect();
     v.sort();
     v
 }
@@ -196,7 +212,8 @@ fn unexplained(ws: &Ws) -> Vec<String> {
 #[test]
 fn ae4_std_trait_impls_raise_no_unexplained_export_and_other_methods_do_until_bound() {
     let ws = single("ae4", &[("src/lib.rs", "mod booking;\n"), ("src/booking.rs", BOOKING_RS)], json!({"scope": ["src/**"]}));
-    let mut want = vec!["src/booking.rs::<Booking as Extractor>::extract", "src/booking.rs::Booking", "src/booking.rs::Booking::approve", "src/booking.rs::Extractor"];
+    let mut want =
+        vec!["src/booking.rs::<Booking as Extractor>::extract", "src/booking.rs::Booking", "src/booking.rs::Booking::approve", "src/booking.rs::Extractor"];
     want.sort();
     assert_eq!(unexplained(&ws), want, "the Display impl and the private method are not exports");
     // `::` in a qualified name does not disturb the file/name split

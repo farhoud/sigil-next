@@ -69,7 +69,13 @@ impl RustResolver {
             .iter()
             .filter(|(_, ff)| ff.lang == Lang::Rust)
             .map(|(f, ff)| {
-                let names = ff.defs.iter().map(|d| d.name.clone()).chain(ff.exports.iter().map(|e| e.0.clone())).chain(ff.reexports.iter().map(|r| r.0.clone())).collect();
+                let names = ff
+                    .defs
+                    .iter()
+                    .map(|d| d.name.clone())
+                    .chain(ff.exports.iter().map(|e| e.0.clone()))
+                    .chain(ff.reexports.iter().map(|r| r.0.clone()))
+                    .collect();
                 (f.clone(), Surface { names, has_glob: !ff.star_from.is_empty(), mods: ff.mods.clone() })
             })
             .collect();

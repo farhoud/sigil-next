@@ -23,7 +23,10 @@ pub enum Tail {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Resolution {
-    File { file: String, tail: Tail },
+    File {
+        file: String,
+        tail: Tail,
+    },
     /// An external package, named as the ecosystem names it.
     Package(String),
     /// A specifier matching a configured local indicator that resolves to no file: counted and shown, never an edge.

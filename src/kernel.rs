@@ -4,9 +4,9 @@ use crate::challenge::{self, Challenge, ChallengeKind};
 use crate::config::{self, glob, Config, Strict};
 use crate::design::{Design, Facet};
 use crate::evidence;
-use crate::store::{self, Answer, Binding, Fact, IrRow, Proof, Prot, RatchetEntry, RowError, StateErr, Store, Target};
 use crate::extract::{load_code, FileFacts, Imp};
 use crate::resolve::{Resolution, Resolved, Tail};
+use crate::store::{self, Answer, Binding, Fact, IrRow, Proof, Prot, RatchetEntry, RowError, StateErr, Store, Target};
 use crate::{sha_hex, Diag, Sev};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -989,9 +989,7 @@ fn boundary(w: &World, c: &str, sym: &str) -> bool {
     w.code
         .iter()
         .filter(|(g, _)| w.file_comp.get(*g).map(|o| o != c).unwrap_or(true))
-        .any(|(g, gf)| {
-            gf.imports.iter().filter_map(|i| w.resolved.bound(g, i)).any(|b| b.file == f && (b.star || b.names.iter().any(|x| x == n)))
-        })
+        .any(|(g, gf)| gf.imports.iter().filter_map(|i| w.resolved.bound(g, i)).any(|b| b.file == f && (b.star || b.names.iter().any(|x| x == n))))
 }
 
 /// Code fingerprint of a rule: hashes of its bound symbols (REFUTED tombstones die when this changes).

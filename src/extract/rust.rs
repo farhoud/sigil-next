@@ -11,11 +11,65 @@ pub const TITLE_JOINER: &str = "::";
 /// Standard-library traits whose impls are never exports (R16, KTD7). A trait of the same name defined in the same file
 /// shadows this list.
 const STD_TRAITS: &[&str] = &[
-    "Display", "Debug", "Clone", "Copy", "Default", "PartialEq", "Eq", "PartialOrd", "Ord", "Hash", "From", "Into", "TryFrom", "TryInto", "AsRef", "AsMut",
-    "Deref", "DerefMut", "Drop", "Error", "Iterator", "IntoIterator", "FromStr", "FromIterator", "Extend", "Borrow", "BorrowMut", "ToString", "ToOwned",
-    "Send", "Sync", "Unpin", "Future", "DoubleEndedIterator", "ExactSizeIterator", "Add", "Sub", "Mul", "Div", "Rem", "Neg", "Not", "BitAnd", "BitOr",
-    "BitXor", "Shl", "Shr", "AddAssign", "SubAssign", "MulAssign", "DivAssign", "RemAssign", "BitAndAssign", "BitOrAssign", "BitXorAssign", "ShlAssign",
-    "ShrAssign", "Index", "IndexMut",
+    "Display",
+    "Debug",
+    "Clone",
+    "Copy",
+    "Default",
+    "PartialEq",
+    "Eq",
+    "PartialOrd",
+    "Ord",
+    "Hash",
+    "From",
+    "Into",
+    "TryFrom",
+    "TryInto",
+    "AsRef",
+    "AsMut",
+    "Deref",
+    "DerefMut",
+    "Drop",
+    "Error",
+    "Iterator",
+    "IntoIterator",
+    "FromStr",
+    "FromIterator",
+    "Extend",
+    "Borrow",
+    "BorrowMut",
+    "ToString",
+    "ToOwned",
+    "Send",
+    "Sync",
+    "Unpin",
+    "Future",
+    "DoubleEndedIterator",
+    "ExactSizeIterator",
+    "Add",
+    "Sub",
+    "Mul",
+    "Div",
+    "Rem",
+    "Neg",
+    "Not",
+    "BitAnd",
+    "BitOr",
+    "BitXor",
+    "Shl",
+    "Shr",
+    "AddAssign",
+    "SubAssign",
+    "MulAssign",
+    "DivAssign",
+    "RemAssign",
+    "BitAndAssign",
+    "BitOrAssign",
+    "BitXorAssign",
+    "ShlAssign",
+    "ShrAssign",
+    "Index",
+    "IndexMut",
 ];
 
 pub struct RustExtractor;
@@ -234,7 +288,13 @@ impl Cx<'_> {
             "mod_item" => {
                 let Some(n) = item.child_by_field_name("name") else { return };
                 let body = item.child_by_field_name("body");
-                self.ff.mods.push(ModDecl { name: text(n, src).to_string(), path: a.path.clone(), chain: chain.clone(), cfg_test: gated, inline: body.is_some() });
+                self.ff.mods.push(ModDecl {
+                    name: text(n, src).to_string(),
+                    path: a.path.clone(),
+                    chain: chain.clone(),
+                    cfg_test: gated,
+                    inline: body.is_some(),
+                });
                 if let Some(b) = body {
                     chain.push(text(n, src).to_string());
                     self.items(b, chain, gated);
@@ -438,7 +498,16 @@ mod tests {
         let ff = ex("src/a.rs", "use a::{b, c as d, self};\nuse e::*;\nuse ::f::g;\nuse {h, i::j};\nfn body() { use k::l; }\n");
         assert_eq!(
             imps(&ff),
-            [("a::b".into(), false), ("a::c".into(), false), ("a".into(), false), ("e".into(), true), ("f::g".into(), false), ("h".into(), false), ("i::j".into(), false), ("k::l".into(), false)]
+            [
+                ("a::b".into(), false),
+                ("a::c".into(), false),
+                ("a".into(), false),
+                ("e".into(), true),
+                ("f::g".into(), false),
+                ("h".into(), false),
+                ("i::j".into(), false),
+                ("k::l".into(), false)
+            ]
         );
         assert!(ff.reexports.is_empty() && ff.star_from.is_empty());
     }

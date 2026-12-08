@@ -1,10 +1,10 @@
 //! Zero-LLM Day-1 brownfield X-Ray (`sigil map`) and the one-way export/import ratchet (`sigil ratchet`).
 use crate::config::{self};
+use crate::extract::{load_code, FileFacts};
 use crate::kernel::{self, Graph, World};
 use crate::lock;
-use crate::store::Store;
-use crate::extract::{load_code, FileFacts};
 use crate::resolve::Resolved;
+use crate::store::Store;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::Duration;

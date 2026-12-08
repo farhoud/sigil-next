@@ -255,7 +255,10 @@ fn examples_and_benches_resolve_nothing() {
 
 #[test]
 fn a_mod_declaration_alone_is_no_edge_so_a_hub_crate_has_no_cycle() {
-    let mut files = vec![("Cargo.toml".to_string(), APP.to_string()), ("src/lib.rs".to_string(), (0..10).map(|i| format!("mod m{i};\n")).collect::<String>() + "pub struct Config;\n")];
+    let mut files = vec![
+        ("Cargo.toml".to_string(), APP.to_string()),
+        ("src/lib.rs".to_string(), (0..10).map(|i| format!("mod m{i};\n")).collect::<String>() + "pub struct Config;\n"),
+    ];
     for i in 0..10 {
         files.push((format!("src/m{i}.rs"), "use crate::Config;\n".to_string()));
     }
@@ -298,13 +301,23 @@ fn unresolved_paths_are_local_indicators_and_never_packages() {
 fn a_glob_reexport_may_supply_any_name() {
     let ws = plain(
         "glob",
-        &[("Cargo.toml", APP), ("src/lib.rs", "mod inner;\npub use inner::*;\n"), ("src/inner.rs", "pub fn f() {}\n"), ("src/user.rs", "use crate::anything;\n")],
+        &[
+            ("Cargo.toml", APP),
+            ("src/lib.rs", "mod inner;\npub use inner::*;\n"),
+            ("src/inner.rs", "pub fn f() {}\n"),
+            ("src/user.rs", "use crate::anything;\n"),
+        ],
     );
     let r = resolved(&ws);
     assert_eq!(r.get("src/user.rs", "crate::anything"), Some(&sym("src/lib.rs", "anything")), "an unreached src file takes its directory-convention module");
     let ws2 = plain(
         "glob2",
-        &[("Cargo.toml", APP), ("src/lib.rs", "mod inner;\nmod user;\npub use inner::*;\n"), ("src/inner.rs", "pub fn f() {}\n"), ("src/user.rs", "use crate::f;\n")],
+        &[
+            ("Cargo.toml", APP),
+            ("src/lib.rs", "mod inner;\nmod user;\npub use inner::*;\n"),
+            ("src/inner.rs", "pub fn f() {}\n"),
+            ("src/user.rs", "use crate::f;\n"),
+        ],
     );
     assert_eq!(resolved(&ws2).get("src/user.rs", "crate::f"), Some(&sym("src/lib.rs", "f")));
 }

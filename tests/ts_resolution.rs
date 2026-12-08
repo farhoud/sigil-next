@@ -234,7 +234,12 @@ fn an_unparseable_tsconfig_is_absent_and_relative_imports_still_resolve() {
 fn js_extensions_map_to_their_typescript_sources() {
     let ws = plain(
         "jsext",
-        &[("a.mts", "export const a = 1;\n"), ("b.cts", "export const b = 1;\n"), ("c.ts", "export const c = 1;\n"), ("app.ts", "import \"./a.mjs\";\nimport \"./b.cjs\";\nimport \"./c.js\";\n")],
+        &[
+            ("a.mts", "export const a = 1;\n"),
+            ("b.cts", "export const b = 1;\n"),
+            ("c.ts", "export const c = 1;\n"),
+            ("app.ts", "import \"./a.mjs\";\nimport \"./b.cjs\";\nimport \"./c.js\";\n"),
+        ],
     );
     assert!(imports_of(&map_of(&ws), "app.ts").starts_with("imports: a.mts, b.cts, c.ts"), "{}", map_of(&ws));
 }

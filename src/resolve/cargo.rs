@@ -134,14 +134,13 @@ impl Cargo {
                 let rel = c.dir.strip_prefix(dir.as_str()).map(|r| r.trim_start_matches('/'));
                 rel.is_some_and(|rel| pats.iter().any(|p| glob(p.trim_start_matches("./").trim_end_matches('/')).is_match(rel)))
             };
-            let set = cargo
-                .crates
-                .iter()
-                .enumerate()
-                .filter(|(_, c)| c.dir == *dir || (matches(c, &members) && !matches(c, &exclude)))
-                .map(|(i, _)| i)
-                .collect();
-            cargo.workspaces.push(Workspace { dir: dir.clone(), members: set, dep_table: ws.get("dependencies").and_then(|d| d.as_table()).cloned().unwrap_or_default() });
+            let set =
+                cargo.crates.iter().enumerate().filter(|(_, c)| c.dir == *dir || (matches(c, &members) && !matches(c, &exclude))).map(|(i, _)| i).collect();
+            cargo.workspaces.push(Workspace {
+                dir: dir.clone(),
+                members: set,
+                dep_table: ws.get("dependencies").and_then(|d| d.as_table()).cloned().unwrap_or_default(),
+            });
         }
         for c in &mut cargo.crates {
             let own = |w: &Workspace| c.dir == w.dir || w.dir.is_empty() || c.dir.starts_with(&format!("{}/", w.dir));

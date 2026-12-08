@@ -175,13 +175,7 @@ pub(crate) fn mk_def_named(name: String, name_node: Node, decl: Node, src: &str)
     leaves(decl, src, Some(name_node.id()), &mut toks);
     let mut ids = BTreeSet::new();
     idents(decl, src, &mut ids);
-    Def {
-        name,
-        start: decl.start_position().row + 1,
-        end: decl.end_position().row + 1,
-        h: sha_hex(&[&toks.join("\u{2}")])[..8].to_string(),
-        idents: ids,
-    }
+    Def { name, start: decl.start_position().row + 1, end: decl.end_position().row + 1, h: sha_hex(&[&toks.join("\u{2}")])[..8].to_string(), idents: ids }
 }
 
 pub(crate) fn mk_def(name_node: Node, decl: Node, src: &str) -> Def {
