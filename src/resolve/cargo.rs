@@ -24,6 +24,8 @@ pub enum Dep {
 #[derive(Clone, Debug, Default)]
 pub struct Crate {
     pub dir: String,
+    /// The `[package] name` as written (hyphens kept), for runner output that names packages.
+    pub package: String,
     /// The library name as code spells it: `[lib] name`, else the package name normalized.
     pub lib_name: String,
     pub lib_root: Option<String>,
@@ -100,6 +102,7 @@ impl Cargo {
             let lib_name = lib.and_then(|l| l.get("name")).and_then(|n| n.as_str()).map(norm).unwrap_or_else(|| norm(pkg));
             cargo.crates.push(Crate {
                 dir: dir.clone(),
+                package: pkg.to_string(),
                 lib_name,
                 lib_root,
                 bin_roots: bins.into_iter().collect(),

@@ -57,6 +57,32 @@ pub enum Resolution {
     Ignored,
 }
 
+/// The kind of a Cargo target a test binary is built from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TargetKind {
+    Lib,
+    Bin,
+    Test,
+}
+
+/// One Cargo target with the files of its module tree, for mapping `cargo test` and `cargo nextest` names to files.
+#[derive(Clone, Debug)]
+pub struct RustTarget {
+    /// The `[package] name` as written.
+    pub package: String,
+    /// The crate directory (repo-relative; empty for the repo root).
+    pub dir: String,
+    pub kind: TargetKind,
+    /// The target name as Cargo spells it: the library name (`-` read as `_`), the binary's name, or the integration
+    /// test file's stem, both with any hyphens kept.
+    pub name: String,
+    /// The target's root file, repo-relative.
+    pub root: String,
+    /// Module path from the target root (`[]` for the root itself) to the file that holds that module. Inline modules are
+    /// not listed: their items belong to the file that declares them.
+    pub modules: BTreeMap<Vec<String>, String>,
+}
+
 /// A per-language resolver over all files plus the config it reads.
 pub trait Resolver {
     fn lang(&self) -> Lang;
@@ -68,6 +94,10 @@ pub trait Resolver {
     /// Files a file's behavior depends on that no import reaches (Rust `mod x;` children, pytest `conftest.py`): part
     /// of a test's proof hash, never graph edges.
     fn support_files(&self, _file: &str) -> Vec<String> {
+        vec![]
+    }
+    /// Cargo targets with their module trees (Rust only), for runner output mapping.
+    fn rust_targets(&self) -> Vec<RustTarget> {
         vec![]
     }
 }
@@ -143,6 +173,11 @@ impl Resolved {
     /// The repo files a file's imports resolve to, in import order (duplicates kept).
     pub fn import_files<'a>(&'a self, from: &'a str, ff: &'a FileFacts) -> impl Iterator<Item = &'a str> {
         ff.imports.iter().filter_map(move |i| self.file(from, &i.spec))
+    }
+
+    /// Every Cargo target of the repo with its module tree (empty when there is no Rust).
+    pub fn rust_targets(&self) -> Vec<RustTarget> {
+        self.resolvers.iter().flat_map(|r| r.rust_targets()).collect()
     }
 
     /// The test-support files of `file` that imports do not reach.

@@ -4,6 +4,7 @@
 //! against the pre-run test index and fails closed on ambiguity; [`merge`] is the only code that writes `proofs.json`.
 pub mod jsjson;
 pub mod junit;
+pub mod matcher;
 pub mod pyjson;
 pub mod rust_out;
 

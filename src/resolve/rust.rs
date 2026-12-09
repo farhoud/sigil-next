@@ -3,7 +3,7 @@
 //! A `mod x;` declaration wires the module tree and is never an edge; `use` and `pub use` leaves are the edges. A path
 //! anchored at `crate`, `self`, `super` or a local crate name that matches no module or name is unresolved-local.
 use super::cargo::{Cargo, Dep};
-use super::{dir_of, join, Resolution, Resolver, Tail};
+use super::{dir_of, join, Resolution, Resolver, RustTarget, Tail, TargetKind};
 use crate::extract::{FileFacts, Lang};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -21,6 +21,7 @@ enum Kind {
 struct Root {
     krate: usize,
     kind: Kind,
+    file: String,
 }
 
 /// Where one module's items live: a file, plus the inline-module chain inside it.
@@ -91,7 +92,7 @@ impl RustResolver {
         let root_files: BTreeSet<String> = specs.iter().map(|s| s.0.clone()).collect();
         let mut me = RustResolver {
             cargo,
-            roots: specs.iter().map(|(_, krate, kind)| Root { krate: *krate, kind: *kind }).collect(),
+            roots: specs.iter().map(|(file, krate, kind)| Root { krate: *krate, kind: *kind, file: file.clone() }).collect(),
             trees: vec![BTreeMap::new(); specs.len()],
             owner: BTreeMap::new(),
             surface,
@@ -251,6 +252,33 @@ impl Resolver for RustResolver {
             Resolution::File { file, .. } if file == from => Resolution::Ignored,
             r => r,
         }
+    }
+
+    fn rust_targets(&self) -> Vec<RustTarget> {
+        self.roots
+            .iter()
+            .enumerate()
+            .map(|(id, r)| {
+                let c = &self.cargo.crates[r.krate];
+                let (dir, file) = r.file.rsplit_once('/').unwrap_or(("", &r.file));
+                let stem = file.strip_suffix(".rs").unwrap_or(file);
+                // `src/main.rs` is named after the package, `x/main.rs` after its directory, `x.rs` after its stem
+                let own = if file != "main.rs" {
+                    stem
+                } else if dir == join(&c.dir, "src").unwrap_or_default() {
+                    c.package.as_str()
+                } else {
+                    dir.rsplit('/').next().unwrap_or(dir)
+                };
+                let (kind, name) = match r.kind {
+                    Kind::Lib => (TargetKind::Lib, c.lib_name.clone()),
+                    Kind::Bin => (TargetKind::Bin, own.to_string()),
+                    Kind::Test => (TargetKind::Test, own.to_string()),
+                };
+                let modules = self.trees[id].iter().filter(|(_, n)| n.chain.is_empty()).map(|(p, n)| (p.clone(), n.file.clone())).collect();
+                RustTarget { package: c.package.clone(), dir: c.dir.clone(), kind, name, root: r.file.clone(), modules }
+            })
+            .collect()
     }
 
     fn support_files(&self, file: &str) -> Vec<String> {
