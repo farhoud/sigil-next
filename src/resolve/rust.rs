@@ -11,16 +11,9 @@ use std::path::Path;
 /// The built-in crates: never listed as packages.
 const BUILTIN: [&str; 4] = ["std", "core", "alloc", "proc_macro"];
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Kind {
-    Lib,
-    Bin,
-    Test,
-}
-
 struct Root {
     krate: usize,
-    kind: Kind,
+    kind: TargetKind,
     file: String,
 }
 
@@ -82,11 +75,11 @@ impl RustResolver {
                 (f.clone(), Surface { names, has_glob: !ff.star_from.is_empty(), mods: ff.mods.clone() })
             })
             .collect();
-        let mut specs: Vec<(String, usize, Kind)> = vec![];
+        let mut specs: Vec<(String, usize, TargetKind)> = vec![];
         for (i, c) in cargo.crates.iter().enumerate() {
-            specs.extend(c.lib_root.iter().map(|f| (f.clone(), i, Kind::Lib)));
-            specs.extend(c.bin_roots.iter().map(|f| (f.clone(), i, Kind::Bin)));
-            specs.extend(c.test_roots.iter().map(|f| (f.clone(), i, Kind::Test)));
+            specs.extend(c.lib_root.iter().map(|f| (f.clone(), i, TargetKind::Lib)));
+            specs.extend(c.bin_roots.iter().map(|f| (f.clone(), i, TargetKind::Bin)));
+            specs.extend(c.test_roots.iter().map(|f| (f.clone(), i, TargetKind::Test)));
         }
         specs.sort();
         let root_files: BTreeSet<String> = specs.iter().map(|s| s.0.clone()).collect();
@@ -198,7 +191,7 @@ impl RustResolver {
     }
 
     fn lib_root_of(&self, krate: usize) -> Option<usize> {
-        (0..self.roots.len()).find(|i| self.roots[*i].krate == krate && self.roots[*i].kind == Kind::Lib)
+        (0..self.roots.len()).find(|i| self.roots[*i].krate == krate && self.roots[*i].kind == TargetKind::Lib)
     }
 
     fn resolve_path(&self, from: &str, spec: &str) -> Resolution {
@@ -229,7 +222,7 @@ impl RustResolver {
                         Dep::Package(p) => Resolution::Package(p.clone()),
                     };
                 }
-                if name == c.lib_name && self.roots[*root].kind != Kind::Lib {
+                if name == c.lib_name && self.roots[*root].kind != TargetKind::Lib {
                     return local(krate);
                 }
                 match self.cargo.members_of(krate).into_iter().find(|m| self.cargo.crates[*m].lib_name == name) {
@@ -270,13 +263,9 @@ impl Resolver for RustResolver {
                 } else {
                     dir.rsplit('/').next().unwrap_or(dir)
                 };
-                let (kind, name) = match r.kind {
-                    Kind::Lib => (TargetKind::Lib, c.lib_name.clone()),
-                    Kind::Bin => (TargetKind::Bin, own.to_string()),
-                    Kind::Test => (TargetKind::Test, own.to_string()),
-                };
+                let name = if r.kind == TargetKind::Lib { c.lib_name.clone() } else { own.to_string() };
                 let modules = self.trees[id].iter().filter(|(_, n)| n.chain.is_empty()).map(|(p, n)| (p.clone(), n.file.clone())).collect();
-                RustTarget { package: c.package.clone(), dir: c.dir.clone(), kind, name, root: r.file.clone(), modules }
+                RustTarget { package: c.package.clone(), dir: c.dir.clone(), kind: r.kind, name, root: r.file.clone(), modules }
             })
             .collect()
     }

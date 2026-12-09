@@ -60,15 +60,6 @@ pub fn run_test_wait(root: &Path, req: Request, opts: &LoadOpts, wait: Duration)
     }
 }
 
-/// A path as the user wrote it, resolved against the workspace root (the working directory of the command).
-fn at_root(root: &Path, p: &Path) -> PathBuf {
-    if p.is_absolute() {
-        p.to_path_buf()
-    } else {
-        root.join(p)
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Snap {
     len: u64,
@@ -96,9 +87,7 @@ fn snapshot(root: &Path, opts: &LoadOpts) -> Result<Snapshot, String> {
             continue;
         }
         hashes.insert(f.clone(), world.dep_closure_hash(f));
-        for t in &ff.tests {
-            index.insert(format!("{f}::{}", t.title_path.join(ff.lang.joiner())));
-        }
+        index.extend(ff.test_ids(f).map(|(id, _)| id));
     }
     Ok(Snapshot { world, index, hashes })
 }
@@ -111,13 +100,13 @@ fn nextest_version(argv: &[String]) -> Result<String, String> {
 }
 
 fn run_command(root: &Path, argv: &[String], explicit: Option<(Fmt, PathBuf)>, opts: &LoadOpts, wait: Duration) -> Result<TestRun, String> {
-    let explicit = explicit.map(|(f, p)| (f, at_root(root, &p)));
+    let explicit = explicit.map(|(f, p)| (f, root.join(p)));
     let planned = plan::plan(argv, explicit.clone(), &PlanEnv::from_process())?;
     if explicit.is_none() && planned.runner == Some(Runner::Nextest) {
         plan::check_nextest_version(&nextest_version(argv)?)?;
     }
     let snap_root = snapshot(root, opts)?;
-    let report = planned.report.clone().map(|(f, p)| (f, at_root(root, &p)));
+    let report = planned.report.clone().map(|(f, p)| (f, root.join(p)));
     let before = report.as_ref().and_then(|(_, p)| snap(p));
     let start = SystemTime::now();
     let (status, stream) = spawn(root, &planned)?;
@@ -204,7 +193,8 @@ fn read_report(p: &Plan, report: Option<&(Fmt, PathBuf)>, before: Option<&Snap>,
 
 /// `--ingest`: record a report that exists already, against the code as it is now, test by test.
 fn ingest(root: &Path, fmt: Fmt, path: &Path, opts: &LoadOpts, wait: Duration) -> Result<TestRun, String> {
-    let path = at_root(root, path);
+    // a relative path is the user's, resolved against the command's working directory; an absolute one replaces the root
+    let path = root.join(path);
     let report_mtime = std::fs::metadata(&path).and_then(|m| m.modified()).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     let text = std::fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     let parsed = super::parse(fmt, &text).map_err(|e| format!("{} is not a readable {fmt:?} report: {e}", path.display()))?;
@@ -212,25 +202,28 @@ fn ingest(root: &Path, fmt: Fmt, path: &Path, opts: &LoadOpts, wait: Duration) -
     let mut decisions = decide(&snap_root.world, &parsed.results, parsed.root.as_deref());
     // a report older than the code records nothing for the tests whose closure changed after it
     let mut warnings = vec![];
-    let mut stale: Vec<String> = vec![];
-    for (id, d) in &decisions.by_id {
+    // the first closure file newer than the report, once per test file
+    let mut newer_by_file: BTreeMap<String, Option<String>> = BTreeMap::new();
+    decisions.by_id.retain(|id, d| {
         if !matches!(d, Decision::Pass | Decision::Fail) {
-            continue;
+            return true;
         }
         let file = id.split("::").next().unwrap_or_default();
-        let newer = snap_root
-            .world
-            .dep_closure_files(file)
-            .into_iter()
-            .find(|f| std::fs::metadata(root.join(f)).and_then(|m| m.modified()).is_ok_and(|m| m > report_mtime));
-        if let Some(f) = newer {
-            warnings.push(format!("sigil test: {id} not recorded: {f} is newer than {}", path.display()));
-            stale.push(id.clone());
+        let newer = newer_by_file.entry(file.to_string()).or_insert_with(|| {
+            snap_root
+                .world
+                .dep_closure_files(file)
+                .into_iter()
+                .find(|f| std::fs::metadata(root.join(f)).and_then(|m| m.modified()).is_ok_and(|m| m > report_mtime))
+        });
+        match newer {
+            Some(f) => {
+                warnings.push(format!("sigil test: {id} not recorded: {f} is newer than {}", path.display()));
+                false
+            }
+            None => true,
         }
-    }
-    for id in &stale {
-        decisions.by_id.remove(id);
-    }
+    });
     record(root, &snap_root, &decisions, wait, 0, warnings)
 }
 

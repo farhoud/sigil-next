@@ -35,6 +35,11 @@ impl Args {
     }
 }
 
+/// One diagnostic as a text line: severity, code, location, message.
+fn diag_line(d: &sigil::Diag) -> String {
+    format!("{:<5} {:<22} {:<28} {}", format!("{:?}", d.sev), d.code, d.at, d.msg)
+}
+
 fn die(m: &str) -> ! {
     eprintln!("error: {m}");
     exit(2)
@@ -84,7 +89,7 @@ fn main() {
                 println!("{}", serde_json::json!({"diags": r.diags, "rules": r.rules, "rule_counts": rule_counts, "unresolved_local": unresolved}));
             } else {
                 for d in &r.diags {
-                    println!("{:<5} {:<22} {:<28} {}", format!("{:?}", d.sev), d.code, d.at, d.msg);
+                    println!("{}", diag_line(d));
                 }
                 println!("summary: {} error(s), {} warning(s), {} info", r.count(Sev::Err), r.count(Sev::Warn), r.count(Sev::Info));
                 if !r.unresolved_local.is_empty() {
@@ -184,7 +189,7 @@ fn main() {
                 eprintln!("{l}");
             }
             for d in &r.diags {
-                eprintln!("{:<5} {:<22} {:<28} {}", format!("{:?}", d.sev), d.code, d.at, d.msg);
+                eprintln!("{}", diag_line(d));
             }
             exit(r.code);
         }

@@ -58,7 +58,7 @@ pub enum Resolution {
 }
 
 /// The kind of a Cargo target a test binary is built from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum TargetKind {
     Lib,
     Bin,

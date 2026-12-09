@@ -7,6 +7,7 @@ use super::rust_out::binary_id;
 use super::{CaseResult, NextestTarget, Outcome, Source};
 use crate::extract::Lang;
 use crate::kernel::World;
+use crate::resolve::cargo::norm;
 use crate::resolve::{RustTarget, TargetKind};
 use crate::store::Ambiguity;
 use std::collections::{BTreeMap, BTreeSet};
@@ -102,6 +103,9 @@ fn titles_match(decl: &[String], reported: &[String]) -> Option<bool> {
         if d == r {
             continue;
         }
+        if !d.contains(['%', '$']) {
+            return None;
+        }
         let pieces = template_pieces(d)?;
         if !wildcard_match(&pieces, r) {
             return None;
@@ -193,9 +197,9 @@ fn ids_in(w: &World, files: &[String], lang: Lang, mut fit: impl FnMut(&[String]
     let mut out = vec![];
     for f in files {
         let Some(ff) = w.code.get(f).filter(|ff| ff.lang == lang) else { continue };
-        for d in &ff.tests {
+        for (id, d) in ff.test_ids(f) {
             if let Some(marker) = fit(&d.title_path) {
-                out.push((format!("{f}::{}", d.title_path.join(lang.joiner())), marker || d.parameterized));
+                out.push((id, marker || d.parameterized));
             }
         }
     }
@@ -220,16 +224,17 @@ fn junit_py(w: &World, p: &Paths, classname: &str, name: &str, file: Option<&str
     let case = name.contains('[');
     let parts: Vec<&str> = classname.split('.').collect();
     let mut out = vec![];
+    let reported = file.map(|f| p.files(f));
     for k in 1..=parts.len() {
         let module = parts[..k].join(".");
-        let files: Vec<String> = match file {
-            Some(f) => p
-                .files(f)
-                .into_iter()
+        let files: Vec<String> = match &reported {
+            Some(all) => all
+                .iter()
                 .filter(|f| {
                     let dotted = f.trim_end_matches(".py").replace('/', ".");
                     dotted == module || dotted.ends_with(&format!(".{module}"))
                 })
+                .cloned()
                 .collect(),
             None => p.py_files_ending(&format!("{}.py", parts[..k].join("/"))),
         };
@@ -240,7 +245,7 @@ fn junit_py(w: &World, p: &Paths, classname: &str, name: &str, file: Option<&str
 }
 
 fn same(a: &str, b: &str) -> bool {
-    a.replace('-', "_") == b.replace('-', "_")
+    norm(a) == norm(b)
 }
 
 /// Candidate ids for libtest name `m1::m2::t` under each of `targets`: every module prefix that lands on a file holding
@@ -282,7 +287,7 @@ fn nextest_targets<'a>(ts: &'a [RustTarget], package: &str, target: &NextestTarg
 }
 
 fn candidates(w: &World, p: &Paths, rust: &[RustTarget], r: &CaseResult) -> Vec<Cand> {
-    let mut out = match &r.source {
+    let out = match &r.source {
         Source::Js { file, titles } => js_candidates(w, &p.files(file), titles),
         Source::Py { file, chain, case } => py_candidates(w, &p.files(file), chain, *case),
         Source::Cargo { target, stem, name } => rust_candidates(w, &cargo_targets(rust, target, stem), name),
@@ -315,7 +320,7 @@ fn candidates(w: &World, p: &Paths, rust: &[RustTarget], r: &CaseResult) -> Vec<
         }
     };
     let mut seen = BTreeMap::new();
-    for (id, marker) in out.drain(..) {
+    for (id, marker) in out {
         *seen.entry(id).or_insert(false) |= marker;
     }
     seen.into_iter().collect()

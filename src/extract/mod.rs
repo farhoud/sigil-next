@@ -109,6 +109,12 @@ pub struct FileFacts {
 }
 
 impl FileFacts {
+    /// The ids of the declared tests in `file` (this file's repo-relative path): `file::` plus the title path joined by
+    /// the language's joiner, paired with whether the declaration is parameterized.
+    pub fn test_ids<'a>(&'a self, file: &'a str) -> impl Iterator<Item = (String, &'a TestDecl)> + 'a {
+        self.tests.iter().map(move |t| (format!("{file}::{}", t.title_path.join(self.lang.joiner())), t))
+    }
+
     /// Exact match of a full title path (already joined by the language's joiner) against the indexed tests.
     pub fn has_test(&self, joined: &str) -> bool {
         let j = self.lang.joiner();

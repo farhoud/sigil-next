@@ -8,7 +8,7 @@ use std::path::Path;
 use toml::{Table, Value};
 
 /// A crate name as code spells it: `-` becomes `_`.
-fn norm(name: &str) -> String {
+pub(crate) fn norm(name: &str) -> String {
     name.replace('-', "_")
 }
 

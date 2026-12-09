@@ -159,45 +159,29 @@ impl PlanEnv {
     }
 }
 
-/// The value of `--flag=v` or `--flag v` among `args` (before a bare `--`), last one wins.
-fn flag_value(args: &[String], names: &[&str]) -> Option<String> {
-    let mut found = None;
+/// Every value of `--flag=v` or `--flag v` among `args` for any of `names`, in order, up to a bare `--`.
+fn flag_values(args: &[String], names: &[&str]) -> Vec<String> {
+    let mut out = vec![];
     let mut i = 0;
-    while i < args.len() {
-        let a = &args[i];
-        if a == "--" {
-            break;
-        }
+    while i < args.len() && args[i] != "--" {
         for n in names {
-            if a == n {
-                if let Some(v) = args.get(i + 1) {
-                    found = Some(v.clone());
-                    i += 1;
-                }
+            if args[i] == *n {
+                out.extend(args.get(i + 1).cloned());
+                i += 1;
                 break;
-            } else if let Some(v) = a.strip_prefix(&format!("{n}=")) {
-                found = Some(v.to_string());
+            } else if let Some(v) = args[i].strip_prefix(&format!("{n}=")) {
+                out.push(v.to_string());
                 break;
             }
         }
         i += 1;
     }
-    found
+    out
 }
 
-fn flag_values(args: &[String], name: &str) -> Vec<String> {
-    let mut out = vec![];
-    let mut i = 0;
-    while i < args.len() && args[i] != "--" {
-        if args[i] == name {
-            out.extend(args.get(i + 1).cloned());
-            i += 1;
-        } else if let Some(v) = args[i].strip_prefix(&format!("{name}=")) {
-            out.push(v.to_string());
-        }
-        i += 1;
-    }
-    out
+/// The last value of `--flag=v` or `--flag v` among `args` (before a bare `--`).
+fn flag_value(args: &[String], names: &[&str]) -> Option<String> {
+    flag_values(args, names).pop()
 }
 
 fn has_flag(args: &[String], name: &str) -> bool {
@@ -239,7 +223,6 @@ pub fn plan(argv: &[String], explicit: Option<(Fmt, PathBuf)>, env: &PlanEnv) ->
         }
         Ok(dir.as_ref().unwrap().path().join(name))
     };
-    let user_path = |p: String| PathBuf::from(p);
     let report = match runner {
         Runner::CargoTest => None,
         Runner::Nextest => {
@@ -255,7 +238,7 @@ pub fn plan(argv: &[String], explicit: Option<(Fmt, PathBuf)>, env: &PlanEnv) ->
             Some((Fmt::Junit, junit))
         }
         Runner::Pytest => match flag_value(args, &["--junitxml"]) {
-            Some(p) => Some((Fmt::Junit, user_path(p))),
+            Some(p) => Some((Fmt::Junit, PathBuf::from(p))),
             None => {
                 let junit = tmp("pytest-junit.xml")?;
                 out.splice(at + 1..at + 1, [format!("--junitxml={}", junit.display()), "-o".to_string(), "junit_family=xunit1".to_string()]);
@@ -263,10 +246,10 @@ pub fn plan(argv: &[String], explicit: Option<(Fmt, PathBuf)>, env: &PlanEnv) ->
             }
         },
         Runner::Vitest => {
-            let reporters = flag_values(args, "--reporter");
+            let reporters = flag_values(args, &["--reporter"]);
             let user_out = flag_value(args, &["--outputFile.json", "--outputFile"]);
             if let (true, Some(p)) = (reporters.iter().any(|r| r == "json"), user_out) {
-                Some((Fmt::VitestJson, user_path(p)))
+                Some((Fmt::VitestJson, PathBuf::from(p)))
             } else {
                 let json = tmp("vitest.json")?;
                 let mut add = vec![];
@@ -289,7 +272,7 @@ pub fn plan(argv: &[String], explicit: Option<(Fmt, PathBuf)>, env: &PlanEnv) ->
                 add.push("--json".to_string());
             }
             let path = match user_out {
-                Some(p) => user_path(p),
+                Some(p) => PathBuf::from(p),
                 None => {
                     let json = tmp("jest.json")?;
                     add.push(format!("--outputFile={}", json.display()));
