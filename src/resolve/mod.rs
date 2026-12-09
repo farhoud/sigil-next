@@ -65,6 +65,11 @@ pub trait Resolver {
     fn module_id(&self, _file: &str) -> Option<String> {
         None
     }
+    /// Files a file's behavior depends on that no import reaches (Rust `mod x;` children, pytest `conftest.py`): part
+    /// of a test's proof hash, never graph edges.
+    fn support_files(&self, _file: &str) -> Vec<String> {
+        vec![]
+    }
 }
 
 /// The only per-language resolver list.
@@ -88,6 +93,8 @@ pub struct Bound<'a> {
 pub struct Resolved {
     table: BTreeMap<(String, String), Resolution>,
     unresolved: Vec<(String, String)>,
+    /// Per file, its test-support files (see [`Resolver::support_files`]); files with none are absent.
+    support: BTreeMap<String, Vec<String>>,
     resolvers: Vec<Box<dyn Resolver>>,
 }
 
@@ -96,8 +103,13 @@ impl Resolved {
         let resolvers = build_resolvers(root, files, code);
         let mut table = BTreeMap::new();
         let mut unresolved = vec![];
+        let mut support = BTreeMap::new();
         for (f, ff) in code {
             let Some(r) = resolvers.iter().find(|r| r.lang() == ff.lang) else { continue };
+            let sup = r.support_files(f);
+            if !sup.is_empty() {
+                support.insert(f.clone(), sup);
+            }
             let specs = ff.imports.iter().map(|i| &i.spec).chain(ff.reexports.iter().map(|r| &r.2)).chain(ff.star_from.iter());
             for spec in specs {
                 let key = (f.clone(), spec.clone());
@@ -113,7 +125,7 @@ impl Resolved {
         }
         unresolved.sort();
         unresolved.dedup();
-        Resolved { table, unresolved, resolvers }
+        Resolved { table, unresolved, support, resolvers }
     }
 
     pub fn get(&self, from: &str, spec: &str) -> Option<&Resolution> {
@@ -131,6 +143,11 @@ impl Resolved {
     /// The repo files a file's imports resolve to, in import order (duplicates kept).
     pub fn import_files<'a>(&'a self, from: &'a str, ff: &'a FileFacts) -> impl Iterator<Item = &'a str> {
         ff.imports.iter().filter_map(move |i| self.file(from, &i.spec))
+    }
+
+    /// The test-support files of `file` that imports do not reach.
+    pub fn support_files(&self, file: &str) -> &[String] {
+        self.support.get(file).map(|v| v.as_slice()).unwrap_or_default()
     }
 
     pub fn package(&self, from: &str, spec: &str) -> Option<&str> {

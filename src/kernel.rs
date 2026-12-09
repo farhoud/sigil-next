@@ -96,7 +96,8 @@ impl World {
     pub fn managed(&self, c: &str) -> bool {
         self.cfg.comps.contains_key(c) && !self.comp_files(c).is_empty()
     }
-    /// Sound-ish `dep_closure_hash`: normalized-AST hashes of a test file and its local import closure.
+    /// Sound-ish `dep_closure_hash`: normalized-AST hashes of a test file, its local import closure and the
+    /// test-support files no import reaches (Rust `mod` children, pytest `conftest.py`).
     pub fn dep_closure_hash(&self, file: &str) -> String {
         let (mut seen, mut q) = (BTreeSet::new(), vec![file.to_string()]);
         let mut parts = vec![];
@@ -108,6 +109,7 @@ impl World {
                 Some(ff) => {
                     parts.push(format!("{f}={}", ff.hash));
                     q.extend(self.resolved.import_files(&f, ff).map(String::from));
+                    q.extend(self.resolved.support_files(&f).iter().cloned());
                 }
                 None => parts.push(format!("{f}={}", sha_hex(&[&std::fs::read_to_string(self.root.join(&f)).unwrap_or_default()]))),
             }

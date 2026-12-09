@@ -27,7 +27,7 @@ fn basename(path: &str) -> &str {
 }
 
 /// `test_*.py` and `*_test.py`: pytest's default test-file patterns.
-fn is_test_file(path: &str) -> bool {
+pub fn is_test_file(path: &str) -> bool {
     let b = basename(path);
     b.ends_with(".py") && (b.starts_with("test_") || b.ends_with("_test.py"))
 }

@@ -48,6 +48,8 @@ pub struct RustResolver {
     /// A file's owning root (the first root in sorted order that reaches it) and its module path.
     owner: BTreeMap<String, (usize, Vec<String>)>,
     surface: BTreeMap<String, Surface>,
+    /// A file's `mod x;` child files, as the module tree resolved them.
+    children: BTreeMap<String, BTreeSet<String>>,
 }
 
 /// The directory a file's child modules live in: the file's own directory for crate roots and `mod.rs`, else a directory
@@ -93,6 +95,7 @@ impl RustResolver {
             trees: vec![BTreeMap::new(); specs.len()],
             owner: BTreeMap::new(),
             surface,
+            children: BTreeMap::new(),
         };
         for (id, (file, _, _)) in specs.iter().enumerate() {
             me.visit(id, file, vec![], &root_files, &mut BTreeSet::new());
@@ -123,6 +126,7 @@ impl RustResolver {
                 None => vec![join(&dir, &format!("{}.rs", m.name)), join(&dir, &format!("{}/mod.rs", m.name))],
             };
             if let Some(f) = cands.into_iter().flatten().find(|c| self.surface.contains_key(c)) {
+                self.children.entry(file.to_string()).or_default().insert(f.clone());
                 self.visit(id, &f, child, root_files, seen);
             }
         }
@@ -247,6 +251,10 @@ impl Resolver for RustResolver {
             Resolution::File { file, .. } if file == from => Resolution::Ignored,
             r => r,
         }
+    }
+
+    fn support_files(&self, file: &str) -> Vec<String> {
+        self.children.get(file).map(|c| c.iter().cloned().collect()).unwrap_or_default()
     }
 
     fn module_id(&self, file: &str) -> Option<String> {

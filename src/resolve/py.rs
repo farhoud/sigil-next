@@ -34,6 +34,8 @@ pub struct PyResolver {
     dirs: BTreeSet<String>,
     /// `pyproject.toml` directory to its declared import roots (already joined to that directory; may be empty).
     projects: BTreeMap<String, Vec<String>>,
+    /// Every walked `conftest.py`.
+    conftests: BTreeSet<String>,
 }
 
 impl PyResolver {
@@ -58,7 +60,8 @@ impl PyResolver {
             let reexports = ff.reexports.iter().map(|r| (r.0.clone(), r.2.clone())).collect();
             infos.insert(f.clone(), ModInfo { names, reexports, star: !ff.star_from.is_empty() });
         }
-        PyResolver { infos, dirs, projects }
+        let conftests = infos.keys().filter(|f| f.rsplit('/').next() == Some("conftest.py")).cloned().collect();
+        PyResolver { infos, dirs, projects, conftests }
     }
 
     fn has_init(&self, dir: &str) -> bool {
@@ -243,6 +246,25 @@ impl Resolver for PyResolver {
 
     fn resolve(&self, from: &str, spec: &str) -> Resolution {
         self.resolve_inner(from, spec, 0)
+    }
+
+    /// A pytest test file depends on every `conftest.py` in its directory and the directories above it.
+    fn support_files(&self, file: &str) -> Vec<String> {
+        if !crate::extract::py::is_test_file(file) {
+            return vec![];
+        }
+        let mut out = vec![];
+        let mut dir = dir_of(file);
+        loop {
+            if let Some(c) = join(dir, "conftest.py").filter(|c| self.conftests.contains(c)) {
+                out.push(c);
+            }
+            if dir.is_empty() {
+                break;
+            }
+            dir = dir_of(dir);
+        }
+        out
     }
 
     /// The dotted module path from the first import root that contains the file (`app.rooms` for `src/app/rooms.py`,
