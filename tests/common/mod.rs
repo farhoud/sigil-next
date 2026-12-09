@@ -42,6 +42,15 @@ pub fn empty_ws(tag: &str, name: &str) -> Ws {
     ws
 }
 
+/// A temp workspace with `.sigil/` initialized and every `(path, text)` file written (Python fixtures, 2B KTD14).
+pub fn files_ws(tag: &str, files: &[(&str, &str)]) -> Ws {
+    let ws = empty_ws(tag, tag);
+    for (p, t) in files {
+        ws.write(p, t);
+    }
+    ws
+}
+
 impl Ws {
     pub fn write(&self, rel: &str, text: &str) {
         let p = self.root.join(rel);

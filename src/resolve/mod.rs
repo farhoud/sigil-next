@@ -3,6 +3,9 @@
 //! precomputed [`Resolved`] table, so a new language is two impls and two registry lines (2A KTD2, KTD3).
 pub mod cargo;
 pub mod jsonc;
+pub mod py;
+pub mod pyproject;
+pub mod pystd;
 pub mod rust;
 pub mod ts;
 
@@ -66,7 +69,11 @@ pub trait Resolver {
 
 /// The only per-language resolver list.
 pub fn build_resolvers(root: &Path, files: &[String], code: &BTreeMap<String, FileFacts>) -> Vec<Box<dyn Resolver>> {
-    vec![Box::new(ts::TsResolver::new(root, files, code)), Box::new(rust::RustResolver::new(root, files, code))]
+    vec![
+        Box::new(ts::TsResolver::new(root, files, code)),
+        Box::new(rust::RustResolver::new(root, files, code)),
+        Box::new(py::PyResolver::new(root, files, code)),
+    ]
 }
 
 /// The bound names an import contributes once resolved.
