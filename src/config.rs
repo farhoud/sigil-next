@@ -102,6 +102,31 @@ impl Config {
     }
 }
 
+/// Directory names skipped at any depth in every workspace: VCS and build output, plus Python virtualenvs and tool
+/// caches (2B R19; a checked-out virtualenv holds thousands of third-party files).
+const SKIP_DIRS: [&str; 14] = [
+    ".git",
+    "node_modules",
+    "target",
+    ".deno",
+    "build",
+    "coverage",
+    ".sigil",
+    ".venv",
+    "venv",
+    "__pycache__",
+    "site-packages",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+];
+
+/// Whether the walk descends into directory `dir` named `name`: not a skipped name, not `*.egg-info`, not a virtualenv
+/// root (a directory holding `pyvenv.cfg`).
+fn walks_into(dir: &Path, name: &str) -> bool {
+    !SKIP_DIRS.contains(&name) && !name.ends_with(".egg-info") && !dir.join("pyvenv.cfg").is_file()
+}
+
 /// Recursive file listing (workspace-relative POSIX paths), skipping heavy/irrelevant directories.
 pub fn walk(root: &Path) -> Vec<String> {
     fn rec(dir: &Path, root: &Path, out: &mut Vec<String>) {
@@ -110,7 +135,7 @@ pub fn walk(root: &Path) -> Vec<String> {
             let p = e.path();
             let name = e.file_name().to_string_lossy().to_string();
             if p.is_dir() {
-                if ![".git", "node_modules", "target", ".deno", "build", "coverage", ".sigil"].contains(&name.as_str()) {
+                if walks_into(&p, &name) {
                     rec(&p, root, out)
                 }
             } else if let Ok(r) = p.strip_prefix(root) {
