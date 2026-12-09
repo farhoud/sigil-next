@@ -212,6 +212,22 @@ pub fn record_answer_wait(
     base: Option<&str>,
     wait: std::time::Duration,
 ) -> Result<(Answer, bool), String> {
+    record_answer_with(root, comp, challenge, kind, text, origin, base, wait, &crate::extract::LoadOpts::default())
+}
+
+/// `record_answer_wait` with explicit source-load options.
+#[allow(clippy::too_many_arguments)]
+pub fn record_answer_with(
+    root: &Path,
+    comp: &str,
+    challenge: &str,
+    kind: &str,
+    text: &str,
+    origin: Origin,
+    base: Option<&str>,
+    wait: std::time::Duration,
+    opts: &crate::extract::LoadOpts,
+) -> Result<(Answer, bool), String> {
     let _lock = crate::lock::acquire(root, wait)?;
     let Origin::Tty(user) = origin else {
         return Err("AgentOriginRejected: `sigil answer` requires a real TTY; agent-origin answers never clear ChallengeOpen".into());
@@ -219,7 +235,7 @@ pub fn record_answer_wait(
     if !KINDS.contains(&kind) {
         return Err(format!("kind must be one of {KINDS:?}"));
     }
-    let w = World::load(root)?;
+    let w = World::load_with_opts(root, opts)?;
     // An unreadable `--base` is an error for every answer, not only an erosion one.
     let base_rows = base.map(|b| base_ir(&w, b)).transpose()?;
     if let Some(c) = challenge.strip_prefix("erosion:") {

@@ -4,7 +4,7 @@ use crate::challenge::{self, Challenge, ChallengeKind};
 use crate::config::{self, glob, Config, Strict};
 use crate::design::{Design, Facet};
 use crate::evidence;
-use crate::extract::{load_code, FileFacts, Imp};
+use crate::extract::{load_code_with, CacheStats, FileFacts, Imp, LoadOpts};
 use crate::resolve::{Resolution, Resolved, Tail};
 use crate::store::{self, Answer, Binding, Fact, IrRow, Proof, Prot, RatchetEntry, RowError, StateErr, Store, Target};
 use crate::{sha_hex, Diag, Sev};
@@ -35,10 +35,17 @@ pub struct World {
     pub resolved: Resolved,
     pub file_comp: BTreeMap<String, String>,
     pub scope_diags: Vec<Diag>,
+    /// What the source load did (files parsed, cache hits), for the stress harness and tests.
+    pub load_stats: CacheStats,
 }
 
 impl World {
     pub fn load(root: &Path) -> Result<World, String> {
+        World::load_with_opts(root, &LoadOpts::default())
+    }
+
+    /// [`World::load`] with explicit source-load options (`--no-cache`, a test clock).
+    pub fn load_with_opts(root: &Path, opts: &LoadOpts) -> Result<World, String> {
         let cfg = Config::load(root)?;
         let design = Design::load(root, &cfg);
         let st = Store::new(root);
@@ -48,7 +55,7 @@ impl World {
         let (answers, e) = st.answers();
         state_errs.extend(e);
         let files = config::walk(root);
-        let code = load_code(root, &files);
+        let (code, load_stats) = load_code_with(root, &files, opts);
         let resolved = Resolved::build(root, &files, &code);
         let (mut file_comp, mut scope_diags) = (BTreeMap::new(), vec![]);
         for f in code.keys() {
@@ -75,6 +82,7 @@ impl World {
             resolved,
             file_comp,
             scope_diags,
+            load_stats,
         })
     }
     pub fn comp_files(&self, c: &str) -> Vec<&String> {

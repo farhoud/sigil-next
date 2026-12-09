@@ -1,5 +1,6 @@
 //! Single-shot `sigil sync`: deterministic pre-compile + AST-identical rename auto-heal (0 LLM calls),
 //! a `<4K`-token HandleMap pack, and a per-item atomic, TOCTOU-checked apply.
+use crate::extract::LoadOpts;
 use crate::kernel::{anchor_fp, resolve_symbol, row_is_live, World};
 use crate::lock;
 use crate::store::{self, read_jsonl, write_jsonl, Binding, Fact, IrRow, Store};
@@ -111,10 +112,15 @@ pub fn pack(root: &Path, only: Option<&str>) -> Result<Pack, String> {
 
 /// Takes the workspace write lock first and holds it through load, heal and the pack-file write.
 pub fn pack_wait(root: &Path, only: Option<&str>, wait: Duration) -> Result<Pack, String> {
+    pack_with(root, only, wait, &LoadOpts::default())
+}
+
+/// [`pack_wait`] with explicit source-load options.
+pub fn pack_with(root: &Path, only: Option<&str>, wait: Duration, opts: &LoadOpts) -> Result<Pack, String> {
     let _lock = lock::acquire(root, wait)?;
-    let w0 = World::load(root)?;
+    let w0 = World::load_with_opts(root, opts)?;
     let healed = heal(root, &w0);
-    let w = if healed > 0 { World::load(root)? } else { w0 };
+    let w = if healed > 0 { World::load_with_opts(root, opts)? } else { w0 };
     let comps = w.design.comp_names();
     let mut items: Vec<(String, String, Value)> = vec![]; // (handle, rendered, snapshot)
     let (mut nf, mut nb) = (0, 0);
@@ -200,12 +206,17 @@ pub fn apply(root: &Path, input: &str) -> Result<Applied, String> {
 /// Takes the workspace write lock first; the pack file and `World` are read after acquiring, so handles that another
 /// writer invalidated while this one waited come back as `PackStale`.
 pub fn apply_wait(root: &Path, input: &str, wait: Duration) -> Result<Applied, String> {
+    apply_with(root, input, wait, &LoadOpts::default())
+}
+
+/// [`apply_wait`] with explicit source-load options.
+pub fn apply_with(root: &Path, input: &str, wait: Duration, opts: &LoadOpts) -> Result<Applied, String> {
     let _lock = lock::acquire(root, wait)?;
     let v: Value = serde_json::from_str(input).map_err(|e| format!("apply input: {e}"))?;
     let id = v["pack_id"].as_str().unwrap_or("");
     let packf: Value =
         std::fs::read_to_string(root.join(format!(".sigil/cache/packs/{id}.json"))).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(Value::Null);
-    let w = World::load(root)?;
+    let w = World::load_with_opts(root, opts)?;
     let st = Store::new(root);
     let comps = w.design.comp_names();
     let mut out = Applied::default();

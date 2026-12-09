@@ -1,6 +1,6 @@
 //! Zero-LLM Day-1 brownfield X-Ray (`sigil map`) and the one-way export/import ratchet (`sigil ratchet`).
 use crate::config::{self};
-use crate::extract::{load_code, FileFacts};
+use crate::extract::{load_code_with, CacheStats, FileFacts, LoadOpts};
 use crate::kernel::{self, Graph, World};
 use crate::lock;
 use crate::resolve::Resolved;
@@ -23,11 +23,17 @@ pub struct MapRow {
 pub struct MapReport {
     pub rows: Vec<MapRow>,
     pub sccs: Vec<Vec<String>>,
+    pub stats: CacheStats,
 }
 
 pub fn map(root: &Path, only: Option<&str>) -> MapReport {
+    map_with(root, only, &LoadOpts::default())
+}
+
+/// [`map`] with explicit source-load options.
+pub fn map_with(root: &Path, only: Option<&str>, opts: &LoadOpts) -> MapReport {
     let files = config::walk(root);
-    let code: BTreeMap<String, FileFacts> = load_code(root, &files);
+    let (code, stats): (BTreeMap<String, FileFacts>, CacheStats) = load_code_with(root, &files, opts);
     let resolved = Resolved::build(root, &files, &code);
     let mut g: Graph = Graph::new();
     let mut fan_in: BTreeMap<String, usize> = BTreeMap::new();
@@ -51,7 +57,7 @@ pub fn map(root: &Path, only: Option<&str>) -> MapReport {
             fan_out: g[f].len(),
         })
         .collect();
-    MapReport { rows, sccs: kernel::cycles(&g) }
+    MapReport { rows, sccs: kernel::cycles(&g), stats }
 }
 
 impl MapReport {
@@ -98,6 +104,11 @@ pub fn ratchet(root: &Path, comp: &str, scope: &str, tighten: bool) -> Result<Fr
 }
 
 pub fn ratchet_wait(root: &Path, comp: &str, scope: &str, tighten: bool, wait: Duration) -> Result<Frozen, String> {
+    ratchet_with(root, comp, scope, tighten, wait, &LoadOpts::default())
+}
+
+/// [`ratchet_wait`] with explicit source-load options.
+pub fn ratchet_with(root: &Path, comp: &str, scope: &str, tighten: bool, wait: Duration, opts: &LoadOpts) -> Result<Frozen, String> {
     let _lock = lock::acquire(root, wait)?;
     let cp = root.join(".sigil/config.json");
     let mut v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&cp).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
@@ -115,7 +126,7 @@ pub fn ratchet_wait(root: &Path, comp: &str, scope: &str, tighten: bool, wait: D
         comps[comp] = serde_json::json!({"scope": [scope], "strict": "ratchet"});
         crate::store::write_atomic(&cp, serde_json::to_string_pretty(&v).unwrap() + "\n").map_err(|e| e.to_string())?;
     }
-    let w = World::load(root)?;
+    let w = World::load_with_opts(root, opts)?;
     if !w.managed(comp) {
         return Err(format!("scope `{scope}` matches no files for {comp}"));
     }

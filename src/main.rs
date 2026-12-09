@@ -1,3 +1,4 @@
+use sigil::extract::{CacheMode, LoadOpts};
 use sigil::{brief, fmt, kernel, lock, map, sync, Sev};
 use std::io::{IsTerminal, Read};
 use std::path::PathBuf;
@@ -43,23 +44,25 @@ fn main() {
     let Some(cmd) = argv.first().cloned() else { die("usage: sigil <map|ratchet|check|sync|answer|brief|fmt> ...") };
     let a = Args(argv[1..].to_vec());
     let root = PathBuf::from(a.val("--root").unwrap_or_else(|| ".".into()));
+    // `--no-cache` skips both reading and writing `.sigil/cache/ast.json` (it is the only cache control besides deleting it).
+    let opts = LoadOpts { cache: if a.flag("--no-cache") { CacheMode::Off } else { CacheMode::ReadWrite }, ..LoadOpts::default() };
     match cmd.as_str() {
         "map" => {
             let p = a.pos();
             let r = p.first().map(PathBuf::from).unwrap_or(root.clone());
             let (dir, only) = if r.is_file() { (r.parent().unwrap().to_path_buf(), r.file_name().map(|f| f.to_string_lossy().to_string())) } else { (r, None) };
-            print!("{}", map::map(&dir, only.as_deref()).render());
+            print!("{}", map::map_with(&dir, only.as_deref(), &opts).render());
         }
         "ratchet" => {
             let p = a.pos();
             let (Some(c), Some(scope)) = (p.first(), a.val("--scope")) else { die("usage: sigil ratchet <Comp> --scope <glob> [--tighten]") };
-            match map::ratchet_wait(&root, c, &scope, a.flag("--tighten"), LOCK_WAIT) {
+            match map::ratchet_with(&root, c, &scope, a.flag("--tighten"), LOCK_WAIT, &opts) {
                 Ok(f) => println!("ratchet {c}: froze {} export(s), {} import edge(s); dropped {}", f.exports, f.imports, f.dropped),
                 Err(e) => die(&e),
             }
         }
         "check" => {
-            let w = kernel::World::load(&root).unwrap_or_else(|e| die(&e));
+            let w = kernel::World::load_with_opts(&root, &opts).unwrap_or_else(|e| die(&e));
             let o = kernel::Opts { design_only: a.flag("--design-only"), strict: a.flag("--strict"), gate: a.flag("--gate"), base: a.val("--base") };
             if o.gate && o.base.is_none() {
                 die("--gate requires --base <dir-or-ref>");
@@ -89,7 +92,7 @@ fn main() {
         }
         "sync" => {
             if a.flag("--pack") {
-                let p = sync::pack_wait(&root, a.val("--component").as_deref(), LOCK_WAIT).unwrap_or_else(|e| die(&e));
+                let p = sync::pack_with(&root, a.val("--component").as_deref(), LOCK_WAIT, &opts).unwrap_or_else(|e| die(&e));
                 print!("{}", p.text);
             } else if let Some(f) = a.val("--apply") {
                 let mut input = String::new();
@@ -98,7 +101,7 @@ fn main() {
                 } else {
                     input = std::fs::read_to_string(&f).unwrap_or_else(|e| die(&e.to_string()));
                 }
-                let r = sync::apply_wait(&root, &input, LOCK_WAIT).unwrap_or_else(|e| die(&e));
+                let r = sync::apply_with(&root, &input, LOCK_WAIT, &opts).unwrap_or_else(|e| die(&e));
                 println!("{}", r.to_json());
                 exit(if r.rejected.is_empty() && r.stale.is_empty() { 0 } else { 1 });
             } else {
@@ -119,7 +122,7 @@ fn main() {
                 }
                 l.trim().to_string()
             });
-            match brief::record_answer_wait(&root, c, ch, &k, &text, origin, a.val("--base").as_deref(), LOCK_WAIT) {
+            match brief::record_answer_with(&root, c, ch, &k, &text, origin, a.val("--base").as_deref(), LOCK_WAIT, &opts) {
                 Ok((_, stamped)) => {
                     println!("recorded{}", if stamped { " (flagged STAMPED: <40 chars or cites no identifier of the challenged code)" } else { "" })
                 }
@@ -127,7 +130,7 @@ fn main() {
             }
         }
         "brief" => {
-            let w = kernel::World::load(&root).unwrap_or_else(|e| die(&e));
+            let w = kernel::World::load_with_opts(&root, &opts).unwrap_or_else(|e| die(&e));
             let files = a.val("--files").map(|f| f.split(',').map(String::from).collect()).unwrap_or_default();
             match brief::brief(&w, &brief::BriefOpts { comp: a.val("--component"), files, base: a.val("--base") }) {
                 Ok(s) => print!("{s}"),

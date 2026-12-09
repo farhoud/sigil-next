@@ -279,3 +279,159 @@ fn the_default_wrapper_uses_the_cache_and_matches_a_cold_load() {
     assert_eq!(load_code(&ws.root, &files), cold(&ws));
     assert!(Path::new(&ast(&ws)).is_file(), "load_code is the default-options wrapper: it refreshes the cache");
 }
+
+// ---- through the binary (U6) ----
+
+use serde_json::json;
+use std::path::PathBuf;
+
+/// A managed TypeScript workspace: `Booking` forbids `Rooms`, with a recorded `Pass` for a test of `Booking`.
+fn managed(tag: &str) -> Ws {
+    let ws = files_ws(
+        tag,
+        &[
+            ("tsconfig.json", r#"{"compilerOptions": {"baseUrl": ".", "paths": {"@/*": ["src/*"]}}}"#),
+            ("src/booking/service.ts", "import { rooms } from '@/rooms/api';\nexport function book() { return rooms(); }\n"),
+            ("src/booking/service.test.ts", "describe('S', () => { it('books', () => {}); });\n"),
+            ("src/rooms/api.ts", "export function rooms() { return 1; }\n"),
+            ("src/other/api.ts", "export function rooms() { return 2; }\n"),
+        ],
+    );
+    ws.write(
+        "app.sigil",
+        "component Booking {\n  goal {\n    Booking keeps requests.\n  }\n}\n\ncomponent Rooms {\n  goal {\n    Rooms keeps rooms.\n  }\n}\n",
+    );
+    ws.config_components(json!({"Booking": {"scope": ["src/booking/**"]}, "Rooms": {"scope": ["src/rooms/**"]}}));
+    ws.write(
+        ".sigil/cache/proofs.json",
+        &json!({"tests": {"src/booking/service.test.ts::S > books": {"outcome": "Pass", "dep_closure_hash": "deadbeef"}}}).to_string(),
+    );
+    for f in ["tsconfig.json", "src/booking/service.ts", "src/booking/service.test.ts", "src/rooms/api.ts", "src/other/api.ts"] {
+        set_mtime(&ws, f, T0);
+    }
+    ws
+}
+
+fn tree(root: &Path) -> BTreeMap<String, Vec<u8>> {
+    fn walk(dir: &Path, base: &Path, out: &mut BTreeMap<String, Vec<u8>>) {
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                walk(&p, base, out);
+            } else {
+                out.insert(p.strip_prefix(base).unwrap().to_string_lossy().into(), std::fs::read(&p).unwrap());
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    walk(root, root, &mut out);
+    out
+}
+
+#[test]
+fn ae7_without_a_sigil_directory_map_succeeds_and_creates_nothing() {
+    let root: PathBuf = std::env::temp_dir().join(format!("sigil-spike-{}-cli-nosigil", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(root.join("src/a.ts"), "export const a = 1;\n").unwrap();
+    let ws = Ws { root };
+    let (code, out, err) = ws.run(&["map"]);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert!(out.contains("src/a.ts"));
+    assert!(!ws.root.join(".sigil").exists(), "a day-1 `map` leaves no directory behind");
+}
+
+#[test]
+fn ae7_with_a_sigil_directory_the_first_run_creates_the_cache_and_its_ignore_file() {
+    let ws = managed("cli-ae7");
+    assert!(!ast(&ws).exists());
+    let (code, _, err) = ws.run(&["map"]);
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert!(ast(&ws).is_file());
+    assert_eq!(ws.read(".sigil/cache/.gitignore"), "*\n");
+}
+
+#[test]
+fn ae6_a_corrupt_cache_gives_the_same_result_and_exit_code_as_no_cache_and_touches_no_proofs() {
+    let ws = managed("cli-ae6");
+    ws.write(".sigil/cache/ast.json", "{ this is not json");
+    let proofs = ws.read(".sigil/cache/proofs.json");
+    let (c1, o1, e1) = ws.run(&["check", "--json"]);
+    let corrupt_after = ws.read(".sigil/cache/ast.json");
+    ws.write(".sigil/cache/ast.json", "sentinel");
+    let (c2, o2, e2) = ws.run(&["check", "--json", "--no-cache"]);
+    assert_eq!((c1, &o1), (c2, &o2), "the result and exit code equal a cold run");
+    assert_eq!((e1.as_str(), e2.as_str()), ("", ""), "nothing is printed about the cache");
+    assert_eq!(ws.read(".sigil/cache/proofs.json"), proofs, "proofs.json is unchanged");
+    assert_eq!(ws.read(".sigil/cache/ast.json"), "sentinel", "--no-cache neither reads nor writes ast.json");
+    assert!(corrupt_after.starts_with("{\"schema_version\":1"), "the corrupt cache was rewritten by the cached run");
+}
+
+#[test]
+fn check_json_is_byte_identical_across_cold_warm_and_no_cache_runs() {
+    let ws = managed("cli-identical");
+    let cold = ws.run(&["check", "--json"]);
+    assert!(ast(&ws).is_file());
+    let warm = ws.run(&["check", "--json"]);
+    let off = ws.run(&["check", "--json", "--no-cache"]);
+    assert_eq!(cold, warm);
+    assert_eq!(cold, off);
+}
+
+#[test]
+fn ae8_a_tsconfig_paths_edit_changes_resolution_and_reparses_no_source_file() {
+    let ws = managed("cli-ae8");
+    let before = ws.check(&[]);
+    let unresolved = |c: &Chk| c.v["unresolved_local"].as_array().unwrap().len();
+    assert_eq!(unresolved(&before), 0);
+    // Point the alias somewhere that holds no `rooms/api`.
+    ws.write("tsconfig.json", r#"{"compilerOptions": {"baseUrl": ".", "paths": {"@/*": ["elsewhere/*"]}}}"#);
+    set_mtime(&ws, "tsconfig.json", T0 + 50);
+    let w = sigil::kernel::World::load_with_opts(&ws.root, &late()).unwrap();
+    assert!(w.load_stats.parsed.is_empty(), "no source file re-parses: {:?}", w.load_stats.parsed);
+    let after = ws.check(&[]);
+    assert_eq!(unresolved(&after), 1, "resolution changed: {:?}", after.v["unresolved_local"]);
+}
+
+#[test]
+fn every_code_reading_command_accepts_no_cache_and_produces_its_usual_output() {
+    let ws = managed("cli-flags");
+    for args in [&["check"][..], &["brief"], &["map"], &["sync", "--pack"]] {
+        let plain = ws.run(args);
+        let mut with = args.to_vec();
+        with.push("--no-cache");
+        let off = ws.run(&with);
+        assert_eq!((plain.0, &plain.1), (off.0, &off.1), "{args:?}");
+        assert!(off.2.is_empty() || args[0] == "sync", "{args:?}: {}", off.2);
+    }
+    let (code, out, _) = ws.run(&["ratchet", "Rooms", "--scope", "src/rooms/**", "--no-cache"]);
+    assert_eq!(code, 0, "{out}");
+    let (_, _, err) = ws.run(&["answer", "Booking", "erosion:Booking", "--kind", "DEFENDED", "--no-cache"]);
+    assert!(err.contains("requires a real TTY"), "the non-TTY refusal path still runs: {err}");
+    let applied = ws.run(&["sync", "--apply", "-", "--no-cache"]);
+    assert!(applied.0 == 0 || applied.0 == 1 || applied.0 == 2, "{applied:?}");
+}
+
+#[test]
+fn with_no_cache_a_seeded_cache_is_byte_identical_afterwards_for_every_command() {
+    let ws = managed("cli-seeded");
+    ws.write(".sigil/cache/ast.json", "sentinel");
+    let before = tree(&ws.root.join(".sigil"));
+    for args in [&["check", "--no-cache"][..], &["brief", "--no-cache"], &["map", "--no-cache"]] {
+        ws.run(args);
+    }
+    assert_eq!(tree(&ws.root.join(".sigil")), before);
+}
+
+#[test]
+fn map_of_a_subdirectory_is_its_own_root_and_refreshes_a_cache_only_where_sigil_exists() {
+    let ws = managed("cli-subdir");
+    let (code, out, _) = ws.run(&["map", ws.root.join("src/rooms").to_str().unwrap()]);
+    assert_eq!(code, 0);
+    assert!(out.contains("api.ts") && !out.contains("booking"), "{out}");
+    assert!(!ast(&ws).exists(), "no <subdir>/.sigil: the workspace cache is not touched");
+    assert!(!ws.root.join("src/rooms/.sigil").exists());
+    ws.write("src/rooms/.sigil/config.json", "{}");
+    ws.run(&["map", ws.root.join("src/rooms").to_str().unwrap()]);
+    assert!(ws.root.join("src/rooms/.sigil/cache/ast.json").is_file());
+}
