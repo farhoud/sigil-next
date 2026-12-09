@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="2" skipped="3" tests="17" time="0.045" timestamp="2026-12-09T18:59:59.516662+03:00" hostname="host"><testcase classname="tests.test_booking" name="test_rejects_overlap" time="0.000" /><testcase classname="tests.test_booking" name="test_fails_on_purpose" time="0.001"><failure message="assert 1 == 2">def test_fails_on_purpose():
+&gt;       assert 1 == 2
+E       assert 1 == 2
+
+tests/test_booking.py:9: AssertionError</failure></testcase><testcase classname="tests.test_booking" name="test_is_skipped" time="0.000"><skipped type="pytest.skip" message="not now">__ROOT__/tests/test_booking.py:12: not now</skipped></testcase><testcase classname="tests.test_booking" name="test_window[1]" time="0.000" /><testcase classname="tests.test_booking" name="test_window[2]" time="0.000" /><testcase classname="tests.test_booking" name="test_window[3]" time="0.000" /><testcase classname="tests.test_booking" name="test_window_failing[1]" time="0.000" /><testcase classname="tests.test_booking" name="test_window_failing[2]" time="0.000" /><testcase classname="tests.test_booking" name="test_window_failing[3]" time="0.000"><failure message="assert 3 &lt; 3">n = 3
+
+    @pytest.mark.parametrize("n", [1, 2, 3])
+    def test_window_failing(n):
+&gt;       assert n &lt; 3
+E       assert 3 &lt; 3
+
+tests/test_booking.py:24: AssertionError</failure></testcase><testcase classname="tests.test_booking" name="test_partly_skipped[1]" time="0.000" /><testcase classname="tests.test_booking" name="test_partly_skipped[2]" time="0.000"><skipped type="pytest.skip" message="later">__ROOT__/tests/test_booking.py:27: later</skipped></testcase><testcase classname="tests.test_booking" name="test_partly_skipped[3]" time="0.000" /><testcase classname="tests.test_booking" name="test_colons[x::y]" time="0.000" /><testcase classname="tests.test_booking" name="test_colons[z[1]]" time="0.000" /><testcase classname="tests.test_booking" name="test_expected_failure" time="0.000"><skipped type="pytest.xfail" message="known" /></testcase><testcase classname="tests.test_booking.TestBooking" name="test_adjacent_allowed" time="0.000" /><testcase classname="tests.test_booking.TestBooking.TestNested" name="test_deep" time="0.000" /></testsuite></testsuites>

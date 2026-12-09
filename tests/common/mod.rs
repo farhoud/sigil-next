@@ -322,3 +322,101 @@ pub fn impl_bind(_comp: &str, tag: &str, cands: &[&str]) -> Option<String> {
         _ => None,
     }
 }
+
+// ---- recorded runner reports (2C KTD18) ----
+
+/// A recorded report under `tests/fixtures/reports/`, with the `__ROOT__` placeholder replaced by `root`.
+pub fn report(name: &str, root: &Path) -> String {
+    let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/reports").join(name);
+    std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display())).replace("__ROOT__", &root.to_string_lossy())
+}
+
+/// The source the recorded Vitest and Jest reports describe, at `tests/booking.test.ts`.
+pub const REPORT_TS: &str = r#"describe("Booking", () => {
+  it("rejects overlapping confirmed bookings", () => {
+    expect(1 + 1).toBe(2);
+  });
+  it("allows adjacent bookings", () => {
+    expect(true).toBe(true);
+  });
+  it.each([1, 2, 3])("window %i days", (n) => {
+    expect(n).toBeGreaterThan(0);
+  });
+  it.each([1, 2])("fails on day %i", (n) => {
+    expect(n).toBe(1);
+  });
+  it.each(["a", "b"])("pair %s", (s) => {
+    expect(s).toBeTruthy();
+  });
+  it.skip("is skipped", () => {});
+  it.todo("is a todo");
+});
+test("smoke", () => {
+  expect(true).toBe(true);
+});
+test("fails on purpose", () => {
+  expect(1).toBe(2);
+});
+"#;
+
+/// The source the recorded pytest reports describe, at `tests/test_booking.py`.
+pub const REPORT_PY: &str = r#"import pytest
+
+
+def test_rejects_overlap():
+    assert True
+
+
+def test_fails_on_purpose():
+    assert 1 == 2
+
+
+@pytest.mark.skip(reason="not now")
+def test_is_skipped():
+    pass
+
+
+@pytest.mark.parametrize("n", [1, 2, 3])
+def test_window(n):
+    assert n > 0
+
+
+@pytest.mark.parametrize("n", [1, 2, 3])
+def test_window_failing(n):
+    assert n < 3
+
+
+@pytest.mark.parametrize(
+    "n",
+    [1, pytest.param(2, marks=pytest.mark.skip(reason="later")), 3],
+)
+def test_partly_skipped(n):
+    assert n > 0
+
+
+@pytest.mark.parametrize("a", ["x::y", "z[1]"])
+def test_colons(a):
+    assert a
+
+
+@pytest.mark.xfail(reason="known")
+def test_expected_failure():
+    assert False
+
+
+class TestBooking:
+    def test_adjacent_allowed(self):
+        assert True
+
+    class TestNested:
+        def test_deep(self):
+            assert True
+"#;
+
+impl Ws {
+    /// Write the sources behind the recorded TypeScript and Python reports.
+    pub fn write_report_sources(&self) {
+        self.write("tests/booking.test.ts", REPORT_TS);
+        self.write("tests/test_booking.py", REPORT_PY);
+    }
+}

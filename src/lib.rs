@@ -10,6 +10,7 @@ pub mod kernel;
 pub mod lock;
 pub mod map;
 pub mod resolve;
+pub mod runner;
 pub mod store;
 pub mod sync;
 
