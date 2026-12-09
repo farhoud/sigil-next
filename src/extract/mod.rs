@@ -1,14 +1,18 @@
 //! The extraction boundary: per-file extractors return language-neutral [`FileFacts`]; they read no other file and no
 //! config (workspace-level resolution lives in `crate::resolve`). The kernel, `map`, `brief` and `sync` consume only
 //! these facts and the resolver's table, never a language module.
+pub mod cache;
 pub mod py;
 pub mod rust;
 pub mod ts;
+
+pub use cache::{CacheMode, CacheStats, Clock, LoadOpts};
 
 use crate::sha_hex;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::OnceLock;
 use tree_sitter::Node;
 
 /// The language of a file, chosen by extension alone (one language per file).
@@ -145,14 +149,38 @@ pub fn extractor_for(path: &str) -> Option<&'static dyn Extractor> {
     EXTRACTORS.iter().copied().find(|e| e.claims(path))
 }
 
+/// Facts for every file an extractor claims, through the `ast.json` cache where `.sigil/` exists (default options).
 pub fn load_code(root: &Path, files: &[String]) -> BTreeMap<String, FileFacts> {
-    files
-        .iter()
-        .filter_map(|f| {
-            let e = extractor_for(f)?;
-            Some((f.clone(), e.extract(f, &std::fs::read_to_string(root.join(f)).unwrap_or_default())))
-        })
-        .collect()
+    load_code_with(root, files, &LoadOpts::default()).0
+}
+
+/// [`load_code`] with explicit options, and what the load did.
+pub fn load_code_with(root: &Path, files: &[String], opts: &LoadOpts) -> (BTreeMap<String, FileFacts>, CacheStats) {
+    cache::load(root, files, opts)
+}
+
+/// The tree-sitter core and grammar crates the extractors depend on, as `Cargo.lock` pins them. A fitness test compares
+/// this list with the lockfile, so a grammar upgrade forces an edit to this file and therefore a new
+/// [`extractor_version`].
+pub const GRAMMAR_PINS: &[(&str, &str)] =
+    &[("tree-sitter", "0.25.10"), ("tree-sitter-python", "0.23.6"), ("tree-sitter-rust", "0.23.3"), ("tree-sitter-typescript", "0.23.2")];
+
+/// Identity of the extractor source (16 hex): a SHA-256 over the extractor modules' own text and [`GRAMMAR_PINS`]. Any
+/// edit to an extractor, a comment included, invalidates every cache once; a forgotten manual bump cannot serve stale facts.
+pub fn extractor_version() -> &'static str {
+    static VERSION: OnceLock<String> = OnceLock::new();
+    VERSION.get_or_init(|| {
+        let sources = [include_str!("mod.rs"), include_str!("ts.rs"), include_str!("rust.rs"), include_str!("py.rs")];
+        version_of(&sources, GRAMMAR_PINS)
+    })
+}
+
+fn version_of(sources: &[&str], pins: &[(&str, &str)]) -> String {
+    let pins: Vec<String> = pins.iter().map(|(n, v)| format!("{n}={v}")).collect();
+    let mut parts: Vec<&str> = sources.to_vec();
+    let joined = pins.join(";");
+    parts.push(&joined);
+    crate::sha_hex(&parts)[..16].to_string()
 }
 
 // ---- helpers shared by the tree-sitter extractors ----
@@ -255,6 +283,26 @@ mod tests {
         let mut v = serde_json::to_value(FileFacts::default()).unwrap();
         v["lang"] = "cobol".into();
         assert!(serde_json::from_value::<FileFacts>(v).is_err());
+    }
+
+    #[test]
+    fn extractor_version_follows_the_source_and_the_pins() {
+        assert_eq!(extractor_version().len(), 16);
+        assert_eq!(extractor_version(), extractor_version());
+        let base = version_of(&["a", "b"], &[("x", "1")]);
+        assert_eq!(base, version_of(&["a", "b"], &[("x", "1")]));
+        assert_ne!(base, version_of(&["a", "b "], &[("x", "1")]), "one byte in a source changes the version");
+        assert_ne!(base, version_of(&["a", "b"], &[("x", "2")]), "a grammar pin changes the version");
+    }
+
+    #[test]
+    fn grammar_pins_match_cargo_lock() {
+        let lock: toml::Value = toml::from_str(&std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.lock")).unwrap()).unwrap();
+        let pkgs = lock["package"].as_array().unwrap();
+        for (name, version) in GRAMMAR_PINS {
+            let found: Vec<&str> = pkgs.iter().filter(|p| p["name"].as_str() == Some(name)).filter_map(|p| p["version"].as_str()).collect();
+            assert_eq!(found, [*version], "GRAMMAR_PINS lists {name} {version}: update it with Cargo.lock");
+        }
     }
 
     #[test]

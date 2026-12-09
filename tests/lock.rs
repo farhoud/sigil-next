@@ -86,14 +86,15 @@ fn timed(ws: &Ws, args: &[&str]) -> Run {
     finish(spawn(ws, args))
 }
 
-/// Every file under `.sigil/` with its bytes (the lock file included: it may exist, but must not change).
+/// Every file under `.sigil/` with its bytes (the lock file included: it may exist, but must not change). The disposable
+/// syntax cache (`ast.json` and its `.gitignore`) is excluded: readers refresh it without the lock by design (2B R11).
 fn snapshot(ws: &Ws) -> BTreeMap<String, Vec<u8>> {
     fn walk(dir: &Path, base: &Path, out: &mut BTreeMap<String, Vec<u8>>) {
         for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
             let p = e.path();
             if p.is_dir() {
                 walk(&p, base, out);
-            } else {
+            } else if !matches!(p.strip_prefix(base).unwrap().to_str(), Some(".sigil/cache/ast.json" | ".sigil/cache/.gitignore")) {
                 out.insert(p.strip_prefix(base).unwrap().to_string_lossy().into(), std::fs::read(&p).unwrap());
             }
         }
