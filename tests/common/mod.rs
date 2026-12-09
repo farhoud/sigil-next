@@ -26,6 +26,58 @@ pub fn copy_dir(from: &Path, to: &Path) {
     }
 }
 
+/// Copy `from` into `to`, skipping `.git`, `target`, `node_modules`, every `.sigil` directory, every `*.sigil` design file
+/// and symlinks: the files the engine reads and nothing that would load as the copy's own design or state (2B KTD13).
+pub fn copy_filtered(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap().flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        let ty = e.file_type().unwrap();
+        if ty.is_symlink() {
+            continue;
+        }
+        let (p, q) = (e.path(), to.join(&name));
+        if ty.is_dir() {
+            if ![".git", "target", "node_modules", ".sigil"].contains(&name.as_str()) {
+                copy_filtered(&p, &q);
+            }
+        } else if !name.ends_with(".sigil") {
+            std::fs::copy(&p, &q).unwrap();
+        }
+    }
+}
+
+/// Every file under `root` as `(relative path, mtime)`, skipping what `copy_filtered` skips.
+pub fn mtimes(root: &Path) -> std::collections::BTreeMap<String, std::time::SystemTime> {
+    fn rec(dir: &Path, base: &Path, out: &mut std::collections::BTreeMap<String, std::time::SystemTime>) {
+        for e in std::fs::read_dir(dir).unwrap().flatten() {
+            let name = e.file_name().to_string_lossy().to_string();
+            let ty = e.file_type().unwrap();
+            if ty.is_symlink() {
+                continue;
+            }
+            if ty.is_dir() {
+                if ![".git", "target", "node_modules", ".sigil"].contains(&name.as_str()) {
+                    rec(&e.path(), base, out);
+                }
+            } else if !name.ends_with(".sigil") {
+                out.insert(e.path().strip_prefix(base).unwrap().to_string_lossy().into(), e.metadata().unwrap().modified().unwrap());
+            }
+        }
+    }
+    let mut out = std::collections::BTreeMap::new();
+    rec(root, root, &mut out);
+    out
+}
+
+/// Set every file's mtime under `root` to `secs_ago` seconds before now, so the racily-clean guard never applies.
+pub fn backdate_tree(root: &Path, secs_ago: u64) {
+    let t = std::time::SystemTime::now() - std::time::Duration::from_secs(secs_ago);
+    for rel in mtimes(root).into_keys() {
+        std::fs::File::options().write(true).open(root.join(rel)).unwrap().set_modified(t).unwrap();
+    }
+}
+
 pub fn fixture(name: &str, tag: &str) -> Ws {
     let root = std::env::temp_dir().join(format!("sigil-spike-{}-{tag}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
