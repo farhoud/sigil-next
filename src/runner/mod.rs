@@ -5,6 +5,7 @@
 pub mod jsjson;
 pub mod junit;
 pub mod pyjson;
+pub mod rust_out;
 
 /// A report format a user can name in `--report <fmt>:<path>` or `--ingest <fmt>:<path>`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,8 +52,21 @@ pub enum Source {
     Junit { classname: String, name: String, file: Option<String>, suite: String },
     /// `cargo test`: the section header's package-relative target path and binary stem, and the libtest name.
     Cargo { target: String, stem: String, name: String },
-    /// `cargo nextest` (libtest JSON): the binary id and the libtest name.
-    Nextest { binary: String, name: String },
+    /// `cargo nextest` (libtest JSON): the package, the target and the libtest name.
+    Nextest { package: String, target: NextestTarget, name: String },
+}
+
+/// The target a nextest result belongs to, as far as its output says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NextestTarget {
+    /// A package's library (binary id `pkg`).
+    Lib,
+    /// An integration test file (binary id `pkg::name`).
+    Test(String),
+    /// A binary target (binary id `pkg::bin/name`).
+    Bin(String),
+    /// A target whose kind the output does not say (libtest JSON names `pkg::target$test`).
+    Named(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -79,6 +93,6 @@ pub fn parse(fmt: Fmt, text: &str) -> Result<ParsedReport, String> {
         Fmt::Junit => junit::parse(text),
         Fmt::PytestJson => pyjson::parse(text),
         Fmt::VitestJson | Fmt::JestJson => jsjson::parse(text),
-        Fmt::NextestJson => Err("nextest-json is not readable yet".into()),
+        Fmt::NextestJson => rust_out::parse_libtest_json(text),
     }
 }

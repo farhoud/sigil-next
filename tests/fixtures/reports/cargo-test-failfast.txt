@@ -1,0 +1,28 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
+     Running unittests src/lib.rs (__TARGET__/debug/deps/a_crate-33dd7344622ffeba)
+
+running 6 tests
+test tests::ignored_one ... ignored
+test tests::ignored_slow ... ignored, slow
+test booking::tests::rejects_overlap ... ok
+test tests::smoke ... ok
+test tests::sp - should panic ... ok
+test tests::fails_on_purpose ... FAILED
+
+failures:
+
+---- tests::fails_on_purpose stdout ----
+
+thread 'tests::fails_on_purpose' (7776744) panicked at a-crate/src/lib.rs:26:9:
+assertion `left == right` failed
+  left: 1
+ right: 2
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    tests::fails_on_purpose
+
+test result: FAILED. 3 passed; 1 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p a-crate --lib`

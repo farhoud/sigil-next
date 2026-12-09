@@ -420,3 +420,116 @@ impl Ws {
         self.write("tests/test_booking.py", REPORT_PY);
     }
 }
+
+/// The two-crate Cargo workspace the recorded `cargo test` and `cargo nextest` reports describe: crates `a-crate`
+/// (library, binary and `tests/booking.rs`) and `b` (library and `tests/booking.rs`).
+pub const REPORT_RUST: &[(&str, &str)] = &[
+    (
+        "Cargo.toml",
+        r#"[workspace]
+members = ["a-crate", "b"]
+resolver = "2"
+"#,
+    ),
+    (
+        "a-crate/Cargo.toml",
+        r#"[package]
+name = "a-crate"
+version = "0.1.0"
+edition = "2021"
+"#,
+    ),
+    (
+        "a-crate/src/booking.rs",
+        r#"#[cfg(test)]
+mod tests {
+    #[test]
+    fn rejects_overlap() {}
+}
+"#,
+    ),
+    (
+        "a-crate/src/lib.rs",
+        r#"pub fn f() {}
+
+mod booking;
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn smoke() {}
+
+    #[test]
+    #[ignore]
+    fn ignored_one() {}
+
+    #[test]
+    #[ignore = "slow"]
+    fn ignored_slow() {}
+
+    #[test]
+    #[should_panic]
+    fn sp() {
+        panic!("expected");
+    }
+
+    #[test]
+    fn fails_on_purpose() {
+        assert_eq!(1, 2);
+    }
+}
+"#,
+    ),
+    (
+        "a-crate/src/main.rs",
+        r#"fn main() {}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn smoke() {}
+}
+"#,
+    ),
+    (
+        "a-crate/tests/booking.rs",
+        r#"#[test]
+fn rejects_overlap() {}
+
+#[test]
+fn adjacent_ok() {}
+"#,
+    ),
+    (
+        "b/Cargo.toml",
+        r#"[package]
+name = "b"
+version = "0.1.0"
+edition = "2021"
+"#,
+    ),
+    (
+        "b/src/lib.rs",
+        r#"#[cfg(test)]
+mod tests {
+    #[test]
+    fn smoke() {}
+}
+"#,
+    ),
+    (
+        "b/tests/booking.rs",
+        r#"#[test]
+fn rejects_overlap() {}
+"#,
+    ),
+];
+
+impl Ws {
+    /// Write the Cargo workspace behind the recorded Rust reports.
+    pub fn write_report_rust(&self) {
+        for (p, t) in REPORT_RUST {
+            self.write(p, t);
+        }
+    }
+}

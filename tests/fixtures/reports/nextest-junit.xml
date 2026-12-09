@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="nextest-run" tests="11" skipped="2" failures="1" errors="0" uuid="e1744e24-f344-45d1-9aef-843fbe0ff292" timestamp="2026-12-09T19:02:30.557+03:00" time="0.010">
+    <testsuite name="a-crate" tests="6" skipped="2" errors="0" failures="1">
+        <testcase name="tests::ignored_one" classname="a-crate" time="0.000">
+            <skipped message="Skipped: test does not match the run-ignored option"/>
+        </testcase>
+        <testcase name="tests::ignored_slow" classname="a-crate" time="0.000">
+            <skipped message="Skipped: test does not match the run-ignored option"/>
+        </testcase>
+        <testcase name="tests::sp" classname="a-crate" timestamp="2026-12-09T19:02:30.558+03:00" time="0.007"/>
+        <testcase name="tests::fails_on_purpose" classname="a-crate" timestamp="2026-12-09T19:02:30.558+03:00" time="0.009">
+            <failure message="thread &apos;tests::fails_on_purpose&apos; (7777134) panicked at a-crate/src/lib.rs:26:9" type="test failure with exit code 101">thread &apos;tests::fails_on_purpose&apos; (7777134) panicked at a-crate/src/lib.rs:26:9:
+assertion `left == right` failed
+  left: 1
+ right: 2
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace</failure>
+            <system-out>
+running 1 test
+test tests::fails_on_purpose ... FAILED
+
+failures:
+
+failures:
+    tests::fails_on_purpose
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.00s
+
+</system-out>
+            <system-err>
+thread &apos;tests::fails_on_purpose&apos; (7777134) panicked at a-crate/src/lib.rs:26:9:
+assertion `left == right` failed
+  left: 1
+ right: 2
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+</system-err>
+        </testcase>
+        <testcase name="booking::tests::rejects_overlap" classname="a-crate" timestamp="2026-12-09T19:02:30.558+03:00" time="0.010"/>
+        <testcase name="tests::smoke" classname="a-crate" timestamp="2026-12-09T19:02:30.558+03:00" time="0.010"/>
+    </testsuite>
+    <testsuite name="b" tests="1" skipped="0" errors="0" failures="0">
+        <testcase name="tests::smoke" classname="b" timestamp="2026-12-09T19:02:30.558+03:00" time="0.007"/>
+    </testsuite>
+    <testsuite name="a-crate::booking" tests="2" skipped="0" errors="0" failures="0">
+        <testcase name="rejects_overlap" classname="a-crate::booking" timestamp="2026-12-09T19:02:30.558+03:00" time="0.007"/>
+        <testcase name="adjacent_ok" classname="a-crate::booking" timestamp="2026-12-09T19:02:30.558+03:00" time="0.010"/>
+    </testsuite>
+    <testsuite name="b::booking" tests="1" skipped="0" errors="0" failures="0">
+        <testcase name="rejects_overlap" classname="b::booking" timestamp="2026-12-09T19:02:30.558+03:00" time="0.008"/>
+    </testsuite>
+    <testsuite name="a-crate::bin/a-crate" tests="1" skipped="0" errors="0" failures="0">
+        <testcase name="tests::smoke" classname="a-crate::bin/a-crate" timestamp="2026-12-09T19:02:30.558+03:00" time="0.009"/>
+    </testsuite>
+</testsuites>

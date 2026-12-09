@@ -73,7 +73,7 @@ fn vitest_and_jest_reports_give_ancestor_titles_title_and_status_with_each_cases
 #[test]
 fn pytest_json_report_gives_node_ids_outcomes_and_its_root() {
     let r = parse(Fmt::PytestJson, "pytest-json-report.json");
-    assert_eq!(r.root.as_deref(), Some(format!("{ROOT}").as_str()));
+    assert_eq!(r.root.as_deref(), Some(ROOT));
     assert_eq!(r.results.len(), 17);
     let Source::Py { file, chain, case } = &find(&r, "tests/test_booking.py::TestBooking::TestNested::test_deep").source else { panic!() };
     assert_eq!(
@@ -172,4 +172,152 @@ fn unreadable_reports_are_typed_failures_or_skips_never_passes_and_never_panics(
     assert!(r.results.iter().all(|c| c.outcome == Outcome::Skip), "{:?}", r.results);
     // an empty but well-formed report parses to no results
     assert!(runner::parse(Fmt::JestJson, r#"{"testResults":[]}"#).unwrap().results.is_empty());
+}
+
+// ---- Rust sources (U4) ----
+
+use sigil::runner::{rust_out, NextestTarget};
+
+fn cargo(name: &str) -> runner::ParsedReport {
+    rust_out::parse_cargo(&report(name, Path::new(ROOT)))
+}
+
+fn cargo_of(r: &runner::ParsedReport) -> Vec<(String, String, String, Outcome)> {
+    r.results
+        .iter()
+        .map(|c| match &c.source {
+            Source::Cargo { target, stem, name } => (target.clone(), stem.clone(), name.clone(), c.outcome),
+            other => panic!("{other:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn the_merged_cargo_stream_scopes_each_result_to_its_target_path_and_binary_stem() {
+    let r = cargo("cargo-test-merged.txt");
+    assert!(r.recognized);
+    let got = cargo_of(&r);
+    let has = |t: &str, s: &str, n: &str, o: Outcome| assert!(got.contains(&(t.into(), s.into(), n.into(), o)), "{t} {s} {n}: {got:#?}");
+    // both libraries print `src/lib.rs`; the stem keeps the crates apart
+    has("src/lib.rs", "a_crate", "tests::smoke", Outcome::Pass);
+    has("src/lib.rs", "b", "tests::smoke", Outcome::Pass);
+    has("src/lib.rs", "a_crate", "booking::tests::rejects_overlap", Outcome::Pass);
+    has("src/main.rs", "a_crate", "tests::smoke", Outcome::Pass);
+    // the two integration targets named `booking` look identical in the output (KD15)
+    has("tests/booking.rs", "booking", "rejects_overlap", Outcome::Pass);
+    assert_eq!(got.iter().filter(|g| g.0 == "tests/booking.rs" && g.2 == "rejects_overlap").count(), 2);
+    // ok / FAILED / ignored / `ignored, slow` / `- should panic`
+    has("src/lib.rs", "a_crate", "tests::fails_on_purpose", Outcome::Fail);
+    has("src/lib.rs", "a_crate", "tests::ignored_one", Outcome::Skip);
+    has("src/lib.rs", "a_crate", "tests::ignored_slow", Outcome::Skip);
+    has("src/lib.rs", "a_crate", "tests::sp", Outcome::Pass);
+    assert_eq!(got.len(), 6 + 1 + 2 + 1 + 1, "no doc-test or other lines produce results: {got:#?}");
+}
+
+#[test]
+fn without_no_fail_fast_a_binary_after_a_failed_one_is_simply_absent() {
+    let r = cargo("cargo-test-failfast.txt");
+    assert!(r.recognized);
+    assert!(cargo_of(&r).iter().all(|g| g.0 == "src/lib.rs" && g.1 == "a_crate"), "{:?}", cargo_of(&r));
+}
+
+#[test]
+fn ansi_colored_lines_parse_like_plain_ones_and_a_torn_line_is_dropped() {
+    let plain = cargo("cargo-test-merged.txt");
+    let colored = rust_out::parse_cargo(
+        &report("cargo-test-merged.txt", Path::new(ROOT))
+            .replace("Running", "\u{1b}[1m\u{1b}[92m     Running\u{1b}[0m")
+            .replace(" ... ok", " ... \u{1b}[32mok\u{1b}[0m"),
+    );
+    assert_eq!(cargo_of(&plain), cargo_of(&colored));
+    assert!(cargo_of(&cargo("cargo-test-color.txt")).len() >= 10, "recorded with --color always");
+    // `--nocapture` output interleaved into a result line leaves a line that is not the libtest shape
+    let torn = "     Running unittests src/lib.rs (/t/deps/x-0123456789abcdef)\n\nrunning 2 tests\nstray output test tests::a ... ok\ntest tests::b ... printed text ok\ntest tests::c ... ok\n";
+    let r = rust_out::parse_cargo(torn);
+    assert_eq!(cargo_of(&r).iter().map(|g| g.2.as_str()).collect::<Vec<_>>(), ["tests::c"]);
+}
+
+#[test]
+fn terse_output_and_a_stream_with_no_test_run_are_not_parseable() {
+    let terse = cargo("cargo-test-terse.txt");
+    assert!(terse.results.is_empty() && !terse.recognized, "tests were declared but no result line was printed");
+    assert!(
+        !rust_out::parse_cargo("   Compiling x v0.1.0\n    Finished `test` profile\n   Executable unittests src/lib.rs (target/debug/deps/x-abc)\n").recognized
+    );
+    // a filter that matches nothing is a run Sigil can read: it declared no tests and printed no failures
+    let none =
+        rust_out::parse_cargo("     Running unittests src/lib.rs (/t/deps/x-0123456789abcdef)\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed\n");
+    assert!(none.recognized && none.results.is_empty());
+}
+
+#[test]
+fn doc_tests_and_bench_lines_produce_no_results() {
+    let text = "     Running benches/b.rs (/t/deps/b-0123456789abcdef)\n\nrunning 1 test\ntest bench_it ... bench:         100 ns/iter (+/- 3)\n\n   Doc-tests a_crate\n\nrunning 1 test\ntest src/lib.rs - f (line 3) ... ok\n";
+    let r = rust_out::parse_cargo(text);
+    assert!(r.results.is_empty(), "{:?}", r.results);
+}
+
+#[test]
+fn nextest_junit_suite_names_are_binary_ids() {
+    let r = runner::parse(Fmt::Junit, &report("nextest-junit.xml", Path::new(ROOT))).unwrap();
+    assert_eq!(r.results.len(), 11);
+    let suites: std::collections::BTreeSet<String> = r
+        .results
+        .iter()
+        .map(|c| match &c.source {
+            Source::Junit { suite, classname, .. } => {
+                assert_eq!(suite, classname, "nextest repeats the binary id as the classname");
+                suite.clone()
+            }
+            _ => panic!(),
+        })
+        .collect();
+    assert_eq!(suites.iter().map(String::as_str).collect::<Vec<_>>(), ["a-crate", "a-crate::bin/a-crate", "a-crate::booking", "b", "b::booking"]);
+    assert_eq!(rust_out::binary_id("a-crate"), Some(("a-crate".into(), NextestTarget::Lib)));
+    assert_eq!(rust_out::binary_id("a-crate::booking"), Some(("a-crate".into(), NextestTarget::Test("booking".into()))));
+    assert_eq!(rust_out::binary_id("a-crate::bin/a-crate"), Some(("a-crate".into(), NextestTarget::Bin("a-crate".into()))));
+    assert_eq!(rust_out::binary_id(""), None);
+    assert_eq!(rust_out::binary_id("::x"), None);
+    // an ignored test is reported as skipped (`report-skipped = "all"`), the failure as a failure
+    let by = |n: &str| r.results.iter().find(|c| c.name == n).unwrap().outcome;
+    assert_eq!((by("tests::ignored_one"), by("tests::fails_on_purpose"), by("tests::sp")), (Outcome::Skip, Outcome::Fail, Outcome::Pass));
+}
+
+#[test]
+fn nextest_libtest_json_gives_package_target_and_test_per_event() {
+    let r = runner::parse(Fmt::NextestJson, &report("nextest-libtest.jsonl", Path::new(ROOT))).unwrap();
+    let got: Vec<(String, String, String, Outcome)> = r
+        .results
+        .iter()
+        .map(|c| match &c.source {
+            Source::Nextest { package, target: NextestTarget::Named(t), name } => (package.clone(), t.clone(), name.clone(), c.outcome),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(got.len(), 11, "{got:#?}");
+    let has = |p: &str, t: &str, n: &str, o: Outcome| assert!(got.contains(&(p.into(), t.into(), n.into(), o)), "{p} {t} {n}: {got:#?}");
+    has("a-crate", "a_crate", "tests::smoke", Outcome::Pass);
+    has("a-crate", "a_crate", "tests::fails_on_purpose", Outcome::Fail);
+    has("a-crate", "a_crate", "tests::ignored_one", Outcome::Skip);
+    has("a-crate", "a-crate", "tests::smoke", Outcome::Pass);
+    has("b", "booking", "rejects_overlap", Outcome::Pass);
+    has("a-crate", "booking", "adjacent_ok", Outcome::Pass);
+}
+
+#[test]
+fn a_nextest_report_with_an_unknown_event_or_a_name_with_no_dollar_is_a_typed_failure() {
+    for text in [
+        r#"{"type":"test","event":"exploded","name":"a::b$t"}"#,
+        r#"{"type":"test","event":"ok","name":"a::b-no-dollar"}"#,
+        r#"{"type":"test","event":"ok","name":"nopkg$t"}"#,
+        r#"{"type":"mystery"}"#,
+        r#"{"type":"test","event":"ok"}"#,
+        "not json at all",
+    ] {
+        assert!(runner::parse(Fmt::NextestJson, text).is_err(), "{text}");
+    }
+    // suite records and blank lines are fine, and `started` alone records nothing
+    let r = runner::parse(Fmt::NextestJson, "{\"type\":\"suite\",\"event\":\"started\"}\n\n{\"type\":\"test\",\"event\":\"started\",\"name\":\"a::b$t\"}\n")
+        .unwrap();
+    assert!(r.results.is_empty());
 }
