@@ -152,7 +152,7 @@ Lives inside upstream Sigil 0.9.0's sanctioned `"tools"` object (`sigil-config.m
 └── cache/                      # Disposable, deterministically rebuildable machine cache
     ├── .gitignore              # `*`: everything in this directory stays out of git (written on the first cache refresh)
     ├── ast.json                # Per-file Tree-sitter facts (racily-clean entry rule); refreshed only where `.sigil/` exists
-    ├── proofs.json             # Normalized test results (dep_closure_hash)
+    ├── proofs.json             # Normalized per-test results (`tests`, dep_closure_hash) plus an optional `ambiguous` section, both written by `sigil test` (Phase 2C)
     └── packs/                  # Ephemeral HandleMap snapshots (<pack_id>.json)
 ```
 
@@ -231,7 +231,7 @@ Lives inside upstream Sigil 0.9.0's sanctioned `"tools"` object (`sigil-config.m
 
 ### Complete Diagnostic Inventory (18 Kernel/Store Diagnostics + Upstream `SIGIL_*` Passthrough)
 
-**Phase 1 gate: 20 diagnostics, each proven by a test that triggers it** (the 18 core diagnostics below plus the operational `ConfigAmbiguousScope` and `PackStale`). `MergeDriverMissing` and `AmbiguousTestMatch` are not in the gate (Phase 3 and Phase 2). `check` text output ends with a `summary:` line and a separate `rules: N proven / N open / N unrun / N refuted / N conflict` line in both modes; `check --json` adds `rule_counts` beside `diags` and `rules`.
+**Gate: 21 diagnostics, each proven by a test that triggers it** (the 18 core diagnostics below plus the operational `ConfigAmbiguousScope`, `PackStale` and, since Phase 2C, `AmbiguousTestMatch`). `MergeDriverMissing` is the only code outside the gate (Phase 3). `check` text output ends with a `summary:` line and a separate `rules: N proven / N open / N unrun / N refuted / N conflict` line in both modes; `check --json` adds `rule_counts` beside `diags` and `rules`.
 
 | Diagnostic | Default / `--strict` or `--gate` | Trigger |
 |---|---|---|
@@ -252,7 +252,7 @@ Lives inside upstream Sigil 0.9.0's sanctioned `"tools"` object (`sigil-config.m
 | `RuleConflict` / `RuleRefuted` | Err / Err | Linked test failed, durable `REFUTED` tombstone, or Belnap `(1,1)` conflict |
 | `LinkedTestUnrun` | Warn / Err (`--gate`) | Rule has valid `TestedBy` link(s) not present in fresh `proofs.json` |
 | `ChallengeOpen` | Surface / Err (`--gate` seeds) | Unanswered/STAMPED Ownership Challenge on a swallowed `catch` inside a rule-bound symbol (the component-level `erosion:<Comp>` challenge surfaces as `FactsHollowed`, not a second finding) |
-| `ConfigAmbiguousScope` / `PackStale` / `MergeDriverMissing` / `AmbiguousTestMatch` | Operational | Scope tie (`Err`), TOCTOU stale handle (`sync --apply`), missing git driver (`Warn`), ambiguous test runner match (`Warn`, fails closed) |
+| `ConfigAmbiguousScope` / `PackStale` / `MergeDriverMissing` / `AmbiguousTestMatch` | Operational | Scope tie (`Err`), TOCTOU stale handle (`sync --apply`), missing git driver (`Warn`, Phase 3, not gated), ambiguous test runner match (`Warn`, gated; one per linked rule and ambiguous test id; the rule stays unrun and never `Proven`) |
 
 *(Plus exact upstream `SIGIL_*` static-semantics errors passthrough from the Sigil 0.9.0 parser.)*
 
@@ -270,7 +270,11 @@ Lives inside upstream Sigil 0.9.0's sanctioned `"tools"` object (`sigil-config.m
 - **Day-1 `sigil map [path]` (0 LLM, 0 `.sigil` files):** Prints module exports, imports, fan-in/out, and dependency SCCs; feeds `sigil init --from-map` and `sigil ratchet --from-map`.
 
 ### 6.2 Executable Test Proof Wrapper (`sigil test -- <cmd>`)
-- Wraps `cargo nextest`, `pytest`, or `vitest`/`jest` → `.sigil/cache/proofs.json` keyed by dual-key `TestId` + `dep_closure_hash`. Parameterized tests require 100% pass; ambiguous matches fail closed.
+- **Surface (Phase 2C, implemented):** `sigil test -- <cmd>` runs the command and records its results; `--report <fmt>:<path>` names a report the command writes itself; `--ingest <fmt>:<path>` records an existing report without running anything. Formats: `junit`, `pytest-json`, `vitest-json`, `jest-json`, `nextest-json`. Recognized commands: `cargo test`, `cargo nextest run`, `pytest`, `vitest`, `jest` (launchers such as `npx`, `pnpm`, `yarn`, `uv run`, `poetry run` and `python -m` are skipped); sigil appends or injects the report flags, adopting any the user already passed. `cargo test` is parsed from its merged stdout/stderr; terse output that cannot be attributed to a test binary is unparseable and records nothing.
+- **Matching is per test and fail-closed:** each reported result is matched to a `TestId` from the index. A result that fits several ids makes all of them ambiguous; several unmarked results for one id are ambiguous; a parameterized id passes only when every case ran and passed. Ids with no result stay `NoProof` and ambiguous ids are written to the `ambiguous` section of `proofs.json`, which suppresses the outcome for that id and raises `AmbiguousTestMatch`.
+- **Two freshness guards:** `--ingest` records a test only if no file in its closure is newer than the report; a command run accepts the report only if the command wrote it. The hash is taken from one snapshot before the run, so an edit during the run cannot be recorded as proven.
+- **`dep_closure_hash` closure:** the test file, its import closure and its support files: Rust `mod` child files and pytest `conftest.py` files in the test directory and every ancestor. Known limits: Vitest/Jest setup files and data files read at run time are not in the closure; a non-strict `xpass` is indistinguishable from a pass in JUnit; `cargo nextest` older than 0.9.143 needs `--report` or `--ingest`.
+- **Locking and exit codes:** the write lock is held only for the merge. The wrapped command's exit code passes through when recording succeeds, or when a failing command wrote no readable report; operational failures print `error: …` and exit `2`; a signal kill exits `128+signal` and records nothing.
 
 ### 6.3 Single-Shot `sigil sync` + Deterministic Auto-Heal (Validated by Spike E)
 - **Empirical Baseline (Spike E, N=1 on 7-file `slotted`):** Both frontier (`claude-opus-5-5`) and small (`claude-haiku-5-5`) models converged **170/170 facets in 3 apply rounds with 0 retries and 0 rejections** using a 37-line skill (`97.1%` / `85.3%` relational recall; `3/3` injected bugs caught; ~270s / ~215s wall time).
@@ -292,8 +296,8 @@ Lives inside upstream Sigil 0.9.0's sanctioned `"tools"` object (`sigil-config.m
 ## 7. CLI Surface, Packaging & Skills (v0.1)
 
 - **Single binary `sigil`** (2-crate Rust workspace: pure frontend `crates/sigil-core` + CLI/engine `sigil`; zero `egglog`, zero API keys/HTTP client):
-  `init`, `fmt [--check]`, `map`, `ratchet`, `check`, `sync`, `test --`, `brief`, `answer`, `waive`, `merge-driver`. Implemented through Phase 1B: `map`, `ratchet`, `check`, `sync`, `brief`, `answer`, `fmt`.
-- **Exit codes:** `check` exits `1` when any `Err` diagnostic exists; `sync --apply` exits `1` on any rejected or stale handle; operational failures (usage errors, `--gate` without `--base`, "workspace busy" after the 10 s write-lock wait) exit `2`. `answer` takes `<Comp> <challenge> --kind ... [--text ...] [--base <dir|ref>]`.
+  `init`, `fmt [--check]`, `map`, `ratchet`, `check`, `sync`, `test --`, `brief`, `answer`, `waive`, `merge-driver`. Implemented through Phase 2C: `map`, `ratchet`, `check`, `sync`, `brief`, `answer`, `fmt`, `test --`.
+- **Exit codes:** `check` exits `1` when any `Err` diagnostic exists; `sync --apply` exits `1` on any rejected or stale handle; operational failures (usage errors, `--gate` without `--base`, "workspace busy" after the 10 s write-lock wait, an unreadable `--ingest` report, a missing runner) exit `2`; `test --` otherwise exits with the wrapped command's code. `answer` takes `<Comp> <challenge> --kind ... [--text ...] [--base <dir|ref>]`.
 - **2 flat `<80`-line skills** (`skills/sigil-author.md`, `skills/sigil-review.md`):
   - Explicitly forbid reading/editing `.sigil/*` and forbid agents from answering human challenges.
   - Document `Kernel`, `Target::Tag`, `Pkg`/`Path` literal-prose rule, `this pack / after this pack` loop termination, and emitting `Rule` **only** for test-assertable constraints (preventing paraphrase `Rule` inflation).
@@ -322,7 +326,7 @@ To keep v0.1 lean and prevent scope creep, these 6 subsystems were empirically t
    - **Sub-plan 1B — Engine Amendments ([2026-12-07-1501-feat-sigil-engine-amendments-plan.md](./docs/plans/2026-12-07-1501-feat-sigil-engine-amendments-plan.md)):** Apply `VALIDATION_REPORT.md` amendments #1–#8 + Spike E fixes E1–E5 (E6–E7 in Phase 4) + `FactsHollowed` TTY `erosion:<Comp>` escape hatch + rule-bound-only `catch_swallow` + workspace lockfile (`.sigil/cache/.write.lock`, 10s wait → exit 2) + per-symbol bind TOCTOU + removal of the spike's vocabulary-as-code toggle and substring `test_exists` + clippy cleanup. Gate: 20 tested Phase 1 diagnostics (18 core + `ConfigAmbiguousScope`, `PackStale`) + clippy clean. **Implemented 2026-12-07** (see [PROGRESS.md](./PROGRESS.md)). *(`Extractor` trait deferred to Phase 2.)*
 2. **Phase 2 — Multi-Language Extractors & Test Runner Wrapper:**
    - **2A (delivered):** `Extractor`/`Resolver` boundary, complete TS extractor (`tsconfig` paths, `Class.method` SymIds, `export =`, dynamic `import()`, `.each` tests) and Rust extractor (`Cargo.toml`, `#[cfg(test)]`, `mod` visibility, stdlib trait filter). **2B (delivered):** Python extractor and resolver (`pyproject.toml` roots, `__all__`, `if TYPE_CHECKING:`, leaf-only edges), the per-file `ast.json` cache with `--no-cache`, virtualenv walk skips, and a brownfield stress test on `sigil-v2` itself and on Hono `v5.0.0`.
-   - Implement `sigil test -- <cmd>` (JUnit XML, `cargo nextest` JSON, `pytest` JSON, Vitest/Jest JSON) + dual-key `TestId` index.
+   - **2C (delivered):** `sigil test -- <cmd>` with `--report`/`--ingest` (JUnit XML, `cargo test` and `cargo nextest` output, `pytest` JSON, Vitest/Jest JSON), fail-closed per-test matching, the `ambiguous` section and `AmbiguousTestMatch` as the 21st gated diagnostic (see §6.2).
    - *(Stress test of `sigil map` + `sigil ratchet` on a real ≥50-file TS/Rust repo: done in 2B, `tests/stress.rs`.)*
 3. **Phase 3 — `sigil brief --git-diff`, `sigil merge-driver` & `sigil init`:**
    - Wire native `--git-diff <range>` + call-graph `--blast` into `sigil brief`, ship `sigil merge-driver %O %A %B` + `.gitattributes` scaffolding + `MergeDriverMissing`.

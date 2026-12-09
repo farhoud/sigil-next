@@ -94,7 +94,7 @@ flowchart LR
 8. **`i_imports ⊆ Comp × Target` & `i_defines, i_exports ⊆ Comp × Sym`:**
    - Runtime imports closed transitively via BFS across managed components and demand-reached unmanaged local files (`i_file_imports`), emitting **both** `TComp(c)` (if managed) **and** matching declared `TPath(prefix)` so `TPath` bans survive unmanaged→managed promotion.
    - `i_exports ⊆ i_defines` (excluding `exclude` plumbing, optionally boundary-filtered under `exports: "boundary"`).
-9. **`i_test_outcome : Test ⇀ {Pass, Fail}`:** Fresh test results in `.sigil/cache/proofs.json` matching current `dep_closure_hash` (100% pass required for parameterized tests; absent ⇒ `Unrun`).
+9. **`i_test_outcome : Test ⇀ {Pass, Fail}`:** Fresh test results in `.sigil/cache/proofs.json` matching current `dep_closure_hash` (100% pass required for parameterized tests; absent ⇒ `Unrun`; an id in the `ambiguous` section has no outcome). The hash covers the test file, its import closure and its support files (Rust `mod` children, pytest `conftest.py`).
 
 ---
 
@@ -135,7 +135,7 @@ For every behavioral rule $r$ in managed component $c$, let $T(r) = \{t \mid \te
 
 ## 7. Complete Diagnostic-to-Law Traceability Matrix (18 Core Diagnostics)
 
-*The Phase 1 gate is 20 diagnostics, each proven by a triggering test: the 18 core diagnostics below plus the operational `ConfigAmbiguousScope` and `PackStale`. `MergeDriverMissing` and `AmbiguousTestMatch` are not in the gate.*
+*The gate is 21 diagnostics, each proven by a triggering test: the 18 core diagnostics below plus the operational `ConfigAmbiguousScope`, `PackStale` and `AmbiguousTestMatch`. `MergeDriverMissing` is the only code outside the gate.*
 
 | Diagnostic | Default / `--strict` or `--gate` | Violated Law / Trigger | Greenfield? |
 |---|---|---|---|
@@ -156,4 +156,4 @@ For every behavioral rule $r$ in managed component $c$, let $T(r) = \{t \mid \te
 | `RuleConflict` / `RuleRefuted` | Err / Err | Law 4 (Belnap Polarity) | No |
 | `LinkedTestUnrun` | Warn / Err (`--gate`) | Law 4 (All-Linked-Tests Fresh) | No |
 | `ChallengeOpen` | Surface / Err (`--gate` seeds) | Law 4 (Human Ownership Gate; rule-bound `catch` seeds only) | No |
-| `ConfigAmbiguousScope` / `PackStale` / `MergeDriverMissing` / `AmbiguousTestMatch` | Operational | Scope tie, TOCTOU, Git driver, runner ambiguity | Varies |
+| `ConfigAmbiguousScope` / `PackStale` / `MergeDriverMissing` / `AmbiguousTestMatch` | Operational | Scope tie, TOCTOU, Git driver (not gated), runner ambiguity (gated) | Varies |
