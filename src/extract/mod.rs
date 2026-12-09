@@ -5,12 +5,14 @@ pub mod rust;
 pub mod ts;
 
 use crate::sha_hex;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use tree_sitter::Node;
 
 /// The language of a file, chosen by extension alone (one language per file).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Lang {
     #[default]
     Ts,
@@ -36,7 +38,7 @@ impl Lang {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Def {
     pub name: String,
     pub start: usize,
@@ -46,7 +48,7 @@ pub struct Def {
     pub idents: BTreeSet<String>,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Imp {
     /// The raw specifier the file's resolver maps to a repo file, a package or nothing (opaque to the kernel).
     pub spec: String,
@@ -56,7 +58,7 @@ pub struct Imp {
 
 /// A declared test, language-neutral: `title_path` is the enclosing suites' titles then the test's own title.
 /// A `TestedBy` id is `file::<title_path joined by the language's joiner>` (TypeScript: `" > "`, Rust: `"::"`).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TestDecl {
     pub title_path: Vec<String>,
     pub line: usize,
@@ -65,7 +67,7 @@ pub struct TestDecl {
 }
 
 /// A Rust `mod` declaration, read by the Rust resolver to build the module tree (empty for TypeScript).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModDecl {
     pub name: String,
     /// The literal `#[path = "..."]` value, if any.
@@ -78,7 +80,7 @@ pub struct ModDecl {
     pub inline: bool,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileFacts {
     pub path: String,
     pub lang: Lang,
@@ -221,6 +223,34 @@ mod tests {
         for p in ["a.d.ts", "a.d.mts", "a.d.cts", "a.txt", "a", "Cargo.toml", "a.rs.bak"] {
             assert!(extractor_for(p).is_none(), "{p} must be claimed by no extractor");
         }
+    }
+
+    #[test]
+    fn facts_round_trip_through_serde_json_and_compare_equal() {
+        let ts_src = "export const a = 1;\ndescribe.each([1])('A', () => { it('b', () => {}); });\ntry { f(); } catch (e) {}\n";
+        let rs_src = "mod inner { pub fn f() {} }\n#[cfg(test)] mod tests { #[test] fn t() {} }\n#[path = \"x.rs\"] mod x;\n";
+        for (p, src) in [("a.test.ts", ts_src), ("lib.rs", rs_src)] {
+            let ff = extractor_for(p).unwrap().extract(p, src);
+            assert!(!ff.defs.is_empty() || !ff.mods.is_empty());
+            let json = serde_json::to_string(&ff).unwrap();
+            let back: FileFacts = serde_json::from_str(&json).unwrap();
+            assert_eq!(back, ff, "{p} must survive a serde round trip");
+        }
+        let ff = extractor_for("a.test.ts").unwrap().extract("a.test.ts", ts_src);
+        assert!(ff.tests.iter().any(|t| t.parameterized), "the sample must carry a parameterized test");
+        let ff = extractor_for("lib.rs").unwrap().extract("lib.rs", rs_src);
+        assert!(!ff.mods.is_empty(), "the sample must carry mods");
+    }
+
+    #[test]
+    fn lang_serializes_lowercase_and_rejects_unknown_strings() {
+        assert_eq!(serde_json::to_string(&Lang::Ts).unwrap(), "\"ts\"");
+        assert_eq!(serde_json::to_string(&Lang::Rust).unwrap(), "\"rust\"");
+        assert_eq!(serde_json::from_str::<Lang>("\"rust\"").unwrap(), Lang::Rust);
+        assert!(serde_json::from_str::<Lang>("\"cobol\"").is_err());
+        let mut v = serde_json::to_value(FileFacts::default()).unwrap();
+        v["lang"] = "cobol".into();
+        assert!(serde_json::from_value::<FileFacts>(v).is_err());
     }
 
     #[test]
