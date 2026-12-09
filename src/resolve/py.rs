@@ -28,8 +28,7 @@ enum Loc {
 const REEXPORT_DEPTH: usize = 4;
 
 pub struct PyResolver {
-    /// Every extracted Python file.
-    code: BTreeSet<String>,
+    /// Every extracted Python file with what `from M import n` can find in it.
     infos: BTreeMap<String, ModInfo>,
     /// Every directory that holds a walked file, at any depth.
     dirs: BTreeSet<String>,
@@ -53,19 +52,17 @@ impl PyResolver {
             projects.insert(dir.to_string(), rel.iter().filter_map(|r| join(dir, r)).collect());
         }
         let mut infos = BTreeMap::new();
-        let mut py = BTreeSet::new();
         for (f, ff) in code.iter().filter(|(_, ff)| ff.lang == Lang::Py) {
-            py.insert(f.clone());
             let mut names: BTreeSet<String> = ff.defs.iter().map(|d| d.name.clone()).collect();
             names.extend(ff.exports.iter().map(|e| e.0.clone()));
             let reexports = ff.reexports.iter().map(|r| (r.0.clone(), r.2.clone())).collect();
             infos.insert(f.clone(), ModInfo { names, reexports, star: !ff.star_from.is_empty() });
         }
-        PyResolver { code: py, infos, dirs, projects }
+        PyResolver { infos, dirs, projects }
     }
 
     fn has_init(&self, dir: &str) -> bool {
-        ["py", "pyi"].iter().any(|e| self.code.contains(&join(dir, &format!("__init__.{e}")).unwrap_or_default()))
+        ["py", "pyi"].iter().any(|e| self.infos.contains_key(&join(dir, &format!("__init__.{e}")).unwrap_or_default()))
     }
 
     /// The project directory and import roots that apply to `from`: the nearest `pyproject.toml`'s declared roots, else
@@ -117,7 +114,7 @@ impl PyResolver {
                 cands.push(format!("{dir}.{e}"));
             }
         }
-        if let Some(f) = cands.into_iter().find(|c| self.code.contains(c)) {
+        if let Some(f) = cands.into_iter().find(|c| self.infos.contains_key(c)) {
             return Loc::File(f);
         }
         if dir.is_empty() || self.dirs.contains(&dir) {
@@ -181,9 +178,14 @@ impl PyResolver {
         }
     }
 
-    fn submodule(&self, from: &str, module: &str, name: &str) -> Option<Loc> {
+    /// `from M import name` read as the submodule `M.name`: its file, or a namespace directory (no edge).
+    fn submodule(&self, from: &str, module: &str, name: &str) -> Option<Resolution> {
         let joined = if module.chars().all(|c| c == '.') { format!("{module}{name}") } else { format!("{module}.{name}") };
-        self.locate_module(from, &joined)
+        match self.locate_module(from, &joined) {
+            Some(Loc::File(s)) if s != from => Some(Resolution::File { file: s, tail: Tail::Module }),
+            Some(Loc::Dir) => Some(Resolution::Ignored),
+            _ => None,
+        }
     }
 
     fn resolve_inner(&self, from: &str, spec: &str, depth: usize) -> Resolution {
@@ -199,22 +201,14 @@ impl PyResolver {
             (Loc::Nothing, _) => self.classify_missing(from, module),
             (Loc::File(f), Some("*")) if f != from => Resolution::File { file: f, tail: Tail::Whole },
             (Loc::File(_) | Loc::Dir, Some("*")) => Resolution::Ignored,
-            (Loc::Dir, Some(n)) => match self.submodule(from, module, n) {
-                Some(Loc::File(s)) if s != from => Resolution::File { file: s, tail: Tail::Module },
-                Some(Loc::Dir) => Resolution::Ignored,
-                _ => Resolution::UnresolvedLocal,
-            },
+            (Loc::Dir, Some(n)) => self.submodule(from, module, n).unwrap_or(Resolution::UnresolvedLocal),
             (Loc::File(f), Some(n)) => self.resolve_from_name(from, module, &f, n, depth),
         }
     }
 
     /// `from M import n` where `M` is the file `f`: an attribute wins over a submodule, as it does at runtime.
     fn resolve_from_name(&self, from: &str, module: &str, f: &str, n: &str, depth: usize) -> Resolution {
-        let submodule = || match self.submodule(from, module, n) {
-            Some(Loc::File(s)) if s != from => Some(Resolution::File { file: s, tail: Tail::Module }),
-            Some(Loc::Dir) => Some(Resolution::Ignored),
-            _ => None,
-        };
+        let submodule = || self.submodule(from, module, n);
         if f == from {
             // The importing file's own package (`from . import z` in `__init__.py`): only a submodule can be meant.
             return submodule().unwrap_or(Resolution::Ignored);
@@ -258,7 +252,7 @@ impl Resolver for PyResolver {
         for r in self.project_roots(file) {
             let rel = if r.is_empty() { Some(stem) } else { stem.strip_prefix(&format!("{r}/")) };
             let Some(rel) = rel else { continue };
-            let rel = rel.strip_suffix("/__init__").or(if rel == "__init__" { Some("") } else { None }).unwrap_or(rel);
+            let rel = if rel == "__init__" { "" } else { rel.strip_suffix("/__init__").unwrap_or(rel) };
             if rel.is_empty() {
                 continue;
             }

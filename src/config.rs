@@ -104,7 +104,7 @@ impl Config {
 
 /// Directory names skipped at any depth in every workspace: VCS and build output, plus Python virtualenvs and tool
 /// caches (2B R19; a checked-out virtualenv holds thousands of third-party files).
-const SKIP_DIRS: [&str; 14] = [
+const SKIP_DIRS: &[&str] = &[
     ".git",
     "node_modules",
     "target",

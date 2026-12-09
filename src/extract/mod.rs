@@ -180,7 +180,7 @@ fn version_of(sources: &[&str], pins: &[(&str, &str)]) -> String {
     let mut parts: Vec<&str> = sources.to_vec();
     let joined = pins.join(";");
     parts.push(&joined);
-    crate::sha_hex(&parts)[..16].to_string()
+    sha_hex(&parts)[..16].to_string()
 }
 
 // ---- helpers shared by the tree-sitter extractors ----

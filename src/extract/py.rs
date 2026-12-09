@@ -27,7 +27,7 @@ fn basename(path: &str) -> &str {
 }
 
 /// `test_*.py` and `*_test.py`: pytest's default test-file patterns.
-pub fn is_test_file(path: &str) -> bool {
+fn is_test_file(path: &str) -> bool {
     let b = basename(path);
     b.ends_with(".py") && (b.starts_with("test_") || b.ends_with("_test.py"))
 }
@@ -61,9 +61,7 @@ fn str_list(n: Node, src: &str) -> Option<Vec<String>> {
     if !matches!(n.kind(), "list" | "tuple") {
         return None;
     }
-    let mut c = n.walk();
-    let out: Option<Vec<String>> = n.named_children(&mut c).map(|e| str_lit(e, src)).collect();
-    out
+    named_children(n).into_iter().map(|e| str_lit(e, src)).collect()
 }
 
 fn named_children<'t>(n: Node<'t>) -> Vec<Node<'t>> {
@@ -768,7 +766,7 @@ mod tests {
         let ff = extract("a.py", "def (((\n    )))\n");
         assert!(ff.defs.is_empty() && ff.exports.is_empty() && ff.imports.is_empty() && ff.tests.is_empty());
         assert!(extract("a.py", "").defs.is_empty());
-        assert_eq!(Lang::Py.joiner(), ".");
+        assert_eq!(Lang::Py.joiner(), TITLE_JOINER);
         assert!(Lang::Py.is_entry_default("pkg/__init__.py") && Lang::Py.is_entry_default("__init__.pyi") && !Lang::Py.is_entry_default("pkg/mod.py"));
     }
 }

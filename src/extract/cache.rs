@@ -5,7 +5,7 @@
 //! This module reads and writes `ast.json` and `.gitignore` only; it never lists the directory, so `proofs.json`,
 //! `packs/` and `.write.lock` are out of reach by construction (R13). Writes are `store::write_atomic` without the
 //! workspace lock: the last writer wins and a reader sees a complete old or new file.
-use super::{extractor_for, extractor_version, FileFacts};
+use super::{extractor_for, extractor_version, Extractor, FileFacts};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -110,7 +110,7 @@ fn stat(path: &Path) -> Option<(u64, u64)> {
 pub fn load(root: &Path, files: &[String], opts: &LoadOpts) -> (BTreeMap<String, FileFacts>, CacheStats) {
     let mut facts = BTreeMap::new();
     let mut st = CacheStats::default();
-    let claimed: Vec<(&String, &'static dyn super::Extractor)> = files.iter().filter_map(|f| Some((f, extractor_for(f)?))).collect();
+    let claimed: Vec<(&String, &'static dyn Extractor)> = files.iter().filter_map(|f| Some((f, extractor_for(f)?))).collect();
     if opts.cache == CacheMode::Off {
         for (f, e) in claimed {
             facts.insert(f.clone(), e.extract(f, &std::fs::read_to_string(root.join(f)).unwrap_or_default()));
@@ -121,21 +121,18 @@ pub fn load(root: &Path, files: &[String], opts: &LoadOpts) -> (BTreeMap<String,
     }
     let writable = root.join(".sigil").is_dir();
     let mut entries = read(root);
-    let before: BTreeSet<String> = entries.keys().cloned().collect();
     let mut changed = false;
     for (f, e) in &claimed {
         // Read the clock before the file is stat-ed and read, so a change after the stat can only mismatch next time.
         let indexed_at_ns = opts.clock.now_ns();
         let path = root.join(f);
         let stamp = stat(&path);
-        let hit = match (entries.get(*f), stamp) {
-            (Some(en), Some((size, mtime))) => en.size == size && en.mtime_ns == mtime && en.mtime_ns.saturating_add(RACY_WINDOW_NS) <= en.indexed_at_ns,
-            _ => false,
-        };
-        if hit {
-            facts.insert((*f).clone(), entries[*f].facts.clone());
-            st.hits += 1;
-            continue;
+        if let (Some(en), Some((size, mtime))) = (entries.get(*f), stamp) {
+            if en.size == size && en.mtime_ns == mtime && en.mtime_ns.saturating_add(RACY_WINDOW_NS) <= en.indexed_at_ns {
+                facts.insert((*f).clone(), en.facts.clone());
+                st.hits += 1;
+                continue;
+            }
         }
         let text = std::fs::read_to_string(&path);
         let parsed = e.extract(f, text.as_deref().unwrap_or_default());
@@ -152,12 +149,11 @@ pub fn load(root: &Path, files: &[String], opts: &LoadOpts) -> (BTreeMap<String,
         facts.insert((*f).clone(), parsed);
     }
     st.parsed.sort();
+    // Every entry written above is live, so what `retain` drops is exactly the entries of vanished or unclaimed files.
     let live: BTreeSet<&String> = claimed.iter().map(|(f, _)| *f).collect();
-    let stale: Vec<String> = before.iter().filter(|k| !live.contains(k)).cloned().collect();
-    st.pruned = stale.len();
-    for k in &stale {
-        entries.remove(k);
-    }
+    let loaded = entries.len();
+    entries.retain(|k, _| live.contains(k));
+    st.pruned = loaded - entries.len();
     if writable && (changed || st.pruned > 0) {
         st.wrote = write(root, entries);
     }
