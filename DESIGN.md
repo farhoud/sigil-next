@@ -1,6 +1,6 @@
 # Sigil v2 Design Specification
 
-**Status:** Validated Architecture v0.5 (Empirical Core Spike + Spikes A–E + Vendored `sigil-core` Frontend Spec)  
+**Status:** Validated Architecture v0.6 (Phase 1–2 Delivered; Local Human+Agent 4-Pillar Alignment)  
 **Grounded in:** [PROBLEM.md](./PROBLEM.md) · [OLOG.md](./OLOG.md) · [VALIDATION_REPORT.md](./VALIDATION_REPORT.md) · [PROGRESS.md](./PROGRESS.md)  
 **Language Compatibility:** Sigil 0.9.0 Grammar + v2 Tag-Resolution & Formatting Semantics (`crates/sigil-core` vendored from upstream Apache-2.0 `packages/core` + isolated `src/v2/` module; single always-on code path)  
 **Scope:** v0.1 Core Specification
@@ -9,14 +9,15 @@
 
 ## 1. Purpose, Framing & First Principles
 
-AI coding agents generate hundreds of lines of working code in seconds, but humans lose rationale, ownership, and system comprehension when diffs outpace review ([PROBLEM.md](./PROBLEM.md) §§2–4).
+AI coding agents generate hundreds of lines of working code in seconds, but without a compact, human-approved contract the codebase accumulates slop, drifts from architecture, and becomes unreadable ([PROBLEM.md](./PROBLEM.md) §§1–3).
 
-**What Sigil v2 actually verifies (honest scope):**
-Empirical validation against the real 7-file `slotted` design showed that ~9% of compiled facets formalize into machine-checkable relational architecture facts (`Forbids`, `Allows`, `OnlyImporter`, `Acyclic`, `Exposes`), while the remaining ~91% (`logic`, `cases`, `state`) represent domain behavior verified through executable tests and human review. Sigil v2 is therefore an **architecture, test-linkage, and human-ownership verification engine** — *not* a formal prover of arbitrary English prose:
+**What Sigil v2 actually delivers (4 Pillars — honest scope):**
+Empirical validation against the real 7-file `slotted` design showed that ~9% of compiled facets formalize into machine-checkable relational architecture facts (`Forbids`, `Allows`, `OnlyImporter`, `Acyclic`, `Exposes`), while the remaining ~91% (`logic`, `cases`, `state`) represent domain behavior verified through executable tests and human review. Sigil v2 is therefore a **compact specification, comprehension, drift-prevention, and agent-scope-guardrail engine** — *not* a formal prover of arbitrary English prose:
 
-1. **Day-1 Brownfield Comprehension (`sigil map` + `sigil ratchet`):** Delivers immediate architectural X-Ray (inputs, outputs, dependency SCCs, fan-in/out) and a one-way coupling/export ratchet in seconds with **zero `.sigil` files and zero LLM calls**.
-2. **Human → Machine (Greenfield Blueprint):** Humans write readable domain intent, constraints, cases, and rationale in Sigil `.sigil` files (Sigil 0.9.0 grammar with v2 tag-resolution and formatting semantics) — even **before any code exists** — and verify architectural boundaries deterministically.
-3. **Machine → Human (Explanation & Human Ownership):** When an agent writes or edits code, a single-shot `sigil sync` updates compiled intent/bindings, executable tests prove linked rules (`sigil test --`), and a **Risk-First `sigil brief`** surfaces spec erosion, blast radius, tag-linked `decisions`, and human-answered Ownership Challenges (every blocking one in full, at most 3 of the rest).
+1. **Human-Readable Specs (Zero Slop):** Compact, plain-English `.sigil` files (`sigil fmt`, clean tag resolution) a human can read and approve in minutes without implementation bloat.
+2. **Understand Big Code (`sigil map` + `sigil brief`):** Day-1 architectural X-Ray (inputs, outputs, dependency SCCs, fan-in/out) with **zero `.sigil` files and zero LLM calls**, plus risk-first `sigil brief` showing blast radius, tag-linked `decisions`, and spec growth/erosion.
+3. **No Code Drift (`sigil ratchet` + `sigil check` + `sigil test --`):** One-way brownfield baseline (`ratchet.lock`), deterministic boundary/export/binding/anchor/probe verification, and executable `Proven` test linkage.
+4. **Human-Approved Contract So Agents Stay In Scope:** Agents compile specs via `sigil sync`, but cannot silently add undeclared exports/deps, weaken or delete rules, widen `Allows`/`OnlyImporter`, or loosen `strict`/`exclude` config under `--gate --base` without explicit human approval (`sigil answer`).
 
 ### Hard Architectural Laws
 
@@ -24,7 +25,7 @@ Empirical validation against the real 7-file `slotted` design showed that ~9% of
 - **Plain Deterministic Rust Kernel (`1A` — Zero `egglog` in v0.1):** All structural, boundary, binding, probe, and Belnap polarity checks run in plain Rust (~570 LOC core validated in the spike; ~900 LOC full v0.1). No `0/1` negation hacks, no S-expr emission, no custom law sandbox in v0.1.
 - **No Fake LLM Green Badges (`2B`):** LLMs never mint green `Inferred` or `CleanRoom` compliance badges. Automated green `Proven` status comes **exclusively from fresh executable tests** (requiring **every** linked test of a rule to pass).
 - **No English-Prose Regexes:** Free human language is never classified into formal logic by keyword regexes. Prose is compiled at author time by the host agent via `sigil sync --pack/--apply` into typed JSONL facts and verified **100% deterministically** thereafter.
-- **LLM Never Reads `.jsonl` State + Honest Trust Boundary:** Skills strictly forbid coding agents from opening, reading, or hand-editing `.sigil/{ir,bindings,answers,cache}/*` (preserving zero context bloat). `sigil check` independently re-validates every stored row's **structure and invariants** as untrusted. **Trust-boundary reality:** An agent with unrestricted shell write access can technically forge local `proofs.json` or `answers/*.jsonl`; tamper-resistant enforcement lives in **CI** (where CI runs `sigil test --` fresh and human reviewers inspect `answers/*.jsonl` in PR review, while the CLI's TTY check guards normal interactive sessions).
+- **LLM Never Reads `.jsonl` State + Honest Trust Boundary:** Skills strictly forbid coding agents from opening, reading, or hand-editing `.sigil/{ir,bindings,answers,cache}/*` (preserving zero context bloat). `sigil check` independently re-validates every stored row's **structure and invariants** as untrusted. **Trust-boundary reality:** An agent with unrestricted shell write access can technically forge local `proofs.json` or `answers/*.jsonl`; the CLI's TTY check guards normal interactive sessions, and running `sigil test --` + `sigil check --gate --base <ref>` + `sigil brief` yourself after an agent session verifies that nothing was forged or eroded.
 - **VCS- & CI-Agnostic Filesystem CLI:** `sigil check` is 100% offline, embeds zero API keys or HTTP clients, and works identically in terminals, `pre-commit` hooks, CI jobs, or non-Git directories.
 - **Zero Ceremony for Rationale:** Editing `goal` or `decisions` prose never triggers `IrStale` and never requires `ack` rituals.
 - **Zero Composite Scores:** Reports show raw verification facts, erosion counters, and citations — never opaque health percentages.
@@ -40,12 +41,12 @@ flowchart LR
     C -->|Zero-LLM Day 1| MAP["sigil map / sigil ratchet<br/>(X-Ray + One-Way Baseline)"]
     B[".sigil/bindings/*.jsonl<br/>(Implements, TestedBy, Anchors, Probes)"] --> K
     T["sigil test -- <cmd>"] -->|Runner Output| P[".sigil/cache/proofs.json<br/>(dep_closure_hash)"]
-    A[".sigil/answers/*.jsonl<br/>(TTY Human Ownership Answers)"] --> K
-    IR --> K["Deterministic Rust Kernel<br/>(9 Relations, Belnap Polarity, 18 Core + 2 Operational Diags)"]
+    A[".sigil/answers/*.jsonl<br/>(TTY Human Contract Sign-Off & Refutations)"] --> K
+    IR --> K["Deterministic Rust Kernel<br/>(9 Relations, Belnap Polarity, 20 v0.1 Diags)"]
     I --> K
     P --> K
     K --> CHK["sigil check [--gate --base <ref>]"]
-    K --> BR["sigil brief<br/>(Red Box + Blast Radius + Challenges + Decisions)"]
+    K --> BR["sigil brief<br/>(Red Box + Blast Radius + Sign-Off + Decisions)"]
 ```
 
 ### Planning Before Code Exists (Greenfield Mode)
@@ -147,7 +148,7 @@ Lives inside upstream Sigil 0.9.0's sanctioned `"tools"` object (`sigil-config.m
 │   └── Booking.jsonl
 ├── bindings/                   # Portable Symbol, Test, Anchor, Probe & Waiver bindings
 │   └── Booking.jsonl
-├── answers/                    # Portable TTY-authored human Ownership Challenge answers
+├── answers/                    # Portable TTY-authored human contract sign-offs & rule refutations
 │   └── Booking.jsonl
 └── cache/                      # Disposable, deterministically rebuildable machine cache
     ├── .gitignore              # `*`: everything in this directory stays out of git (written on the first cache refresh)
@@ -159,8 +160,8 @@ Lives inside upstream Sigil 0.9.0's sanctioned `"tools"` object (`sigil-config.m
 - **1 Sorted JSONL File Per Component + Content-Addressed Keys:**
   - `key = contract:group|~:sha8` (first **8 hex** of canonical SHA-256), `sha` = first **16 hex** of `SHA256(canon_prose + "\0" + fence_type + "\0" + dedented_payload + "\0" + referenced_import_providers)`.
 - **Disposable Cache:** Everything under `.sigil/cache/` (`ast.json`, `proofs.json`, `packs/`) is machine-local and rebuildable and stays out of git: the first `ast.json` refresh writes `.sigil/cache/.gitignore` containing `*`. A repository with no `.sigil/` directory gets no new directory from any command; `--no-cache` skips both reading and writing `ast.json`, and deleting it is the only other control. (Phase 2B)
-- **Conflict-Free Git Hygiene (Optional, VCS-Agnostic):** `sigil init` optionally writes `.gitattributes` entries (`merge=sigil` wired to `sigil merge-driver %O %A %B` + `linguist-generated=true` so PR diffs auto-collapse machine JSONL); emits `MergeDriverMissing (Warn)` in Git repos if `.gitattributes` references `merge=sigil` without local driver config.
 - **Concurrency:** Every `.sigil/` writer (`sync --pack`, `sync --apply`, `answer`, `ratchet`, `waive`) acquires one workspace OS advisory lock at `.sigil/cache/.write.lock` (`std::fs::File::try_lock`, polled every 50 ms, 10s bounded wait, then operational exit code `2` "workspace busy" with zero writes); read-only commands (`check`, `brief`, `map`, `fmt --check`) stay lock-free. The lock is taken inside each writer function (library callers are covered too), covers load, heal and write, and the lock file is never deleted. A writer that acquires it re-validates its handles, so concurrent changes come back as per-handle `PackStale`. State files (`ir`, `bindings`, `answers`, `ratchet.lock`, the config upsert, the pack file) are written through temp-file-plus-rename so lock-free readers never see a torn file. *(Advisory locks may be unreliable on some network file systems; keep the workspace on a local disk when several writers run.)*
+- *(Deferred post-v0.1: multi-dev PR merge ceremony — `sigil merge-driver`, `.gitattributes` `merge=sigil` / `linguist-generated=true`, and `MergeDriverMissing` — removed from v0.1 scope.)*
 
 ### 4.1 `.sigil/ir/<Component>.jsonl` (1 Line Per Compiled Facet)
 
@@ -198,15 +199,16 @@ Lives inside upstream Sigil 0.9.0's sanctioned `"tools"` object (`sigil-config.m
 - **Test IDs Are Full Title Paths:** `TestedBy.test` is `file::<describe > ... > it>`, the `describe`/`it`/`test`/`suite` titles (and their `.only`/`.skip`/`.todo` forms) joined with ` > `. `test_exists` requires an **exact** match against the test-title index that the extractor builds on `FileFacts` from parsed test files, so the full path of a nested test matches and its bare leaf is `BrokenBinding`. A title that appears only in a comment or an unrelated string never counts. Titles are string literals or template literals without substitutions. `it.each`, `test.each` and `describe.each` are indexed under their template title (`case %i`, `window %i > ok`) with the `parameterized` flag set; computed and non-literal titles are not indexed. A Rust test is a function marked `#[test]` or `#[<path>::test]` (`#[tokio::test]`) and its id is the file-relative qualified path (`src/booking.rs::tests::rejects_overlap`, `tests/booking.rs::rejects_overlap`); each language supplies its own joiner.
 - **Fail-Closed `Probe` & `Anchor`:** `Probe { glob, pattern, expect: "present" | "absent" }` **fails closed (`AnchorLost`, Err)** if `glob` matches **0 files** (or is an invalid glob, which matches nothing), whatever `expect` says (renaming `package.json` never silently disables a ban!). Agents supply integer `lines: [a, b]` for `Anchor`; Rust reads disk and computes `fp`.
 
-### 4.3 `.sigil/answers/<Component>.jsonl` (Human Ownership Challenge Ledger)
+### 4.3 `.sigil/answers/<Component>.jsonl` (Human Contract Sign-Off & Refutation Ledger)
 
 ```jsonl
 {"comp":"Booking","challenge":"rule:r_05cf9871","rule":"r_05cf9871","code_fp":"9d12ab04","kind":"REFUTED","by":"tty:alice","answer":"approveBooking checks durationDays > 7 in UTC instead of room-local calendar days across DST transitions."}
 ```
 
+- **Purpose (v0.6):** `answers/` is strictly for **human contract overrides**, not routine code quizzes: (1) approving intentional contract weakening/deletion (`erosion:<Comp>` under `--gate --base`), and (2) filing a durable human `REFUTED` tombstone when a passing test is wrong or incomplete.
 - **Schema:** Optional `"rule"` field links answers directly to Belnap `REFUTED` tombstones; `code_fp` is the combined `norm_ast_hash` of the rule's bound defs (tombstone expires automatically when the bound code changes; for unbound rules `code_fp` is constant and expires only on explicit human resolution).
-- **Typed Answers:** `DEFENDED`, `FIXED`, `ACCEPTED-RISK`, `REFUTED`. Answers `<40` chars or citing zero identifiers from the challenged lines are flagged **`STAMPED`** and do not clear `ChallengeOpen` under `--gate`. `sigil answer` requires a real TTY (`stdin.is_terminal()`).
-- **`erosion:<Comp>` Answers:** `sigil answer <Comp> erosion:<Comp> --kind DEFENDED|ACCEPTED-RISK --text ...` is accepted for a declared component, computes `code_fp` from the component's current rows, and **rejects text under 40 characters at write time** (seed answers keep their record-and-flag behavior). An optional `--base <dir|ref>` lets `answer` report the dropped-identifier citation check early; without it `STAMPED` for lack of a cited identifier cannot be known at write time and is still applied by `check --gate`. An erosion answer is `STAMPED` when it is under 40 characters or cites none of the rule IDs, tags, and target and component names of facts present in base and absent now. Only a TTY-origin `DEFENDED` or `ACCEPTED-RISK` answer with matching `code_fp` that is not `STAMPED` clears it under `--gate`.
+- **Typed Answers:** `DEFENDED`, `FIXED`, `ACCEPTED-RISK`, `REFUTED`. `sigil answer` requires a real TTY (`stdin.is_terminal()`).
+- **`erosion:<Comp>` Answers:** `sigil answer <Comp> erosion:<Comp> --kind DEFENDED|ACCEPTED-RISK --text ...` is accepted for a declared component, computes `code_fp` from the component's current rows, and **rejects text under 40 characters at write time**. An optional `--base <dir|ref>` lets `answer` report the dropped-identifier citation check early; without it `STAMPED` for lack of a cited identifier cannot be known at write time and is still applied by `check --gate`. An erosion answer is `STAMPED` when it is under 40 characters or cites none of the rule IDs, tags, and target and component names of facts present in base and absent now. Only a TTY-origin `DEFENDED` or `ACCEPTED-RISK` answer with matching `code_fp` that is not `STAMPED` clears it under `--gate`.
 
 ---
 
@@ -229,9 +231,9 @@ Lives inside upstream Sigil 0.9.0's sanctioned `"tools"` object (`sigil-config.m
    - `(1,1)` → `RuleConflict (Err)` · `(0,1)` → `RuleRefuted (Err)` · `(1,0)` → `Proven` · `(0,0)` → `Open`.
    - **Known Limitation (from Spike C):** Automated `Proven` checks test freshness and existence, not assertion strength against sham happy-path tests.
 
-### Complete Diagnostic Inventory (18 Kernel/Store Diagnostics + Upstream `SIGIL_*` Passthrough)
+### Complete Diagnostic Inventory (Kernel/Store Diagnostics + Upstream `SIGIL_*` Passthrough)
 
-**Gate: 21 diagnostics, each proven by a test that triggers it** (the 18 core diagnostics below plus the operational `ConfigAmbiguousScope`, `PackStale` and, since Phase 2C, `AmbiguousTestMatch`). `MergeDriverMissing` is the only code outside the gate (Phase 3). `check` text output ends with a `summary:` line and a separate `rules: N proven / N open / N unrun / N refuted / N conflict` line in both modes; `check --json` adds `rule_counts` beside `diags` and `rules`.
+**Gate:** Currently **21 gated diagnostics** at end of Phase 2C (`18` core + `ConfigAmbiguousScope`, `PackStale`, `AmbiguousTestMatch`). In **Phase 3 (v0.6 realignment)**, `MergeDriverMissing` is removed (post-v0.1 deferral) and `catch_swallow` / `ChallengeOpen` are removed — leaving a complete, 100%-gated **20-diagnostic** v0.1 set (`17` core + `3` operational: `ConfigAmbiguousScope`, `PackStale`, `AmbiguousTestMatch`), plus contract/config-tampering checks folded into `FactsHollowed` / Red Box under `--gate --base`. `check` text output ends with a `summary:` line and a separate `rules: N proven / N open / N unrun / N refuted / N conflict` line in both modes; `check --json` adds `rule_counts` beside `diags` and `rules`.
 
 | Diagnostic | Default / `--strict` or `--gate` | Trigger |
 |---|---|---|
@@ -251,8 +253,8 @@ Lives inside upstream Sigil 0.9.0's sanctioned `"tools"` object (`sigil-config.m
 | `WaiverObsolete` | Warn / Warn | Frozen `ratchet.lock` export/import no longer exists (prune via `sigil ratchet --tighten`) |
 | `RuleConflict` / `RuleRefuted` | Err / Err | Linked test failed, durable `REFUTED` tombstone, or Belnap `(1,1)` conflict |
 | `LinkedTestUnrun` | Warn / Err (`--gate`) | Rule has valid `TestedBy` link(s) not present in fresh `proofs.json` |
-| `ChallengeOpen` | Surface / Err (`--gate` seeds) | Unanswered/STAMPED Ownership Challenge on a swallowed `catch` inside a rule-bound symbol (the component-level `erosion:<Comp>` challenge surfaces as `FactsHollowed`, not a second finding) |
-| `ConfigAmbiguousScope` / `PackStale` / `MergeDriverMissing` / `AmbiguousTestMatch` | Operational | Scope tie (`Err`), TOCTOU stale handle (`sync --apply`), missing git driver (`Warn`, Phase 3, not gated), ambiguous test runner match (`Warn`, gated; one per linked rule and ambiguous test id; the rule stays unrun and never `Proven`) |
+| `ChallengeOpen` | *(Removed in Phase 3)* | Legacy `catch_swallow` seed diagnostic — removed in Phase 3 along with `catch_swallow` (`erosion:<Comp>` already surfaces directly as `FactsHollowed`) |
+| `ConfigAmbiguousScope` / `PackStale` / `AmbiguousTestMatch` | Operational | Scope tie (`Err`), TOCTOU stale handle (`sync --apply`), ambiguous test runner match (`Warn`, gated; one per linked rule and ambiguous test id; the rule stays unrun and never `Proven`). *(`MergeDriverMissing` deferred post-v0.1.)* |
 
 *(Plus exact upstream `SIGIL_*` static-semantics errors passthrough from the Sigil 0.9.0 parser.)*
 
@@ -271,9 +273,9 @@ Lives inside upstream Sigil 0.9.0's sanctioned `"tools"` object (`sigil-config.m
 
 ### 6.2 Executable Test Proof Wrapper (`sigil test -- <cmd>`)
 - **Surface (Phase 2C, implemented):** `sigil test -- <cmd>` runs the command and records its results; `--report <fmt>:<path>` names a report the command writes itself; `--ingest <fmt>:<path>` records an existing report without running anything. Formats: `junit`, `pytest-json`, `vitest-json`, `jest-json`, `nextest-json`. Recognized commands: `cargo test`, `cargo nextest run`, `pytest`, `vitest`, `jest` (launchers such as `npx`, `pnpm`, `yarn`, `uv run`, `poetry run` and `python -m` are skipped); sigil appends or injects the report flags, adopting any the user already passed. `cargo test` is parsed from its merged stdout/stderr; terse output that cannot be attributed to a test binary is unparseable and records nothing.
-- **Matching is per test and fail-closed:** each reported result is matched to a `TestId` from the index. A result that fits several ids makes all of them ambiguous; several unmarked results for one id are ambiguous; a parameterized id passes only when every case ran and passed. Ids with no result stay `NoProof` and ambiguous ids are written to the `ambiguous` section of `proofs.json`, which suppresses the outcome for that id and raises `AmbiguousTestMatch`.
+- **Matching is per test and fail-closed:** each reported result is matched to a `TestId` from the index. A result that fits several ids makes all of them ambiguous; several unmarked results for one id are ambiguous; a parameterized id passes only when every reported case ran and passed (a narrowed run that reports only some cases cannot be told from a full one; see the limits below). Ids with no result stay `NoProof` and ambiguous ids are written to the `ambiguous` section of `proofs.json`, which suppresses the outcome for that id and raises `AmbiguousTestMatch`.
 - **Two freshness guards:** `--ingest` records a test only if no file in its closure is newer than the report; a command run accepts the report only if the command wrote it. The hash is taken from one snapshot before the run, so an edit during the run cannot be recorded as proven.
-- **`dep_closure_hash` closure:** the test file, its import closure and its support files: Rust `mod` child files and pytest `conftest.py` files in the test directory and every ancestor. Known limits: Vitest/Jest setup files and data files read at run time are not in the closure; a non-strict `xpass` is indistinguishable from a pass in JUnit; `cargo nextest` older than 0.9.143 needs `--report` or `--ingest`.
+- **`dep_closure_hash` closure:** the test file, its import closure and its support files: Rust `mod` child files and pytest `conftest.py` files in the test directory and every ancestor. Known limits: Vitest/Jest setup files and data files read at run time are not in the closure; a non-strict `xpass` is indistinguishable from a pass in JUnit; a narrowed run (`pytest -k`, a node id, `--lf`) that reports only some cases of a parameterized test records a `Pass` for the group, because the declaration carries no case count; `cargo nextest` older than 0.9.143 needs `--report` or `--ingest`.
 - **Locking and exit codes:** the write lock is held only for the merge. The wrapped command's exit code passes through when recording succeeds, or when a failing command wrote no readable report; operational failures print `error: …` and exit `2`; a signal kill exits `128+signal` and records nothing.
 
 ### 6.3 Single-Shot `sigil sync` + Deterministic Auto-Heal (Validated by Spike E)
@@ -281,54 +283,57 @@ Lives inside upstream Sigil 0.9.0's sanctioned `"tools"` object (`sigil-config.m
 - **Clear Pack Header (Fix E1):** Prints `sigil sync pack <id> | this pack: N handles | healed H | after this pack: M remaining` (emits `DONE` on its own line only when `N == 0`).
 - **Per-Item Atomic Apply:** Acquires the workspace write lock (§4), validates per-handle TOCTOU snapshots (per-symbol hash for binds, `sha` for facets), commits fresh handles, and returns only stale handles in `"retry"`. A bind handle's snapshot hashes the sorted `(symbol, definition hash)` pairs of its candidate set recomputed from the current tree, so editing the bound symbol, adding or removing a candidate makes the handle `PackStale`, while editing an unrelated symbol in the same file does not.
 
-### 6.4 Ownership Challenge & Risk-First `sigil brief`
-`sigil brief` emits four zero-score sections:
-1. **Line-1 Spec-Erosion Red Box** *(Diff Mode `--base <ref|dir>`, only shown when non-zero):* Rules/Forbids dropped · Facets hollowed · `Allows`/`OnlyImporter` widened · New `Waives` / `ratchet.lock` growth / `exclude` additions · Linked tests unrun · `STAMPED` answers.
-2. **Blast-Radius Hotspots & Ownership Challenges (all blocking in full; ≤3 others):**
-   - Reverse import/call-graph blast radius.
-   - **Demoted `catch_swallow` (Spike B: 0/19 real concerns):** Non-rethrowing `catch` is **Info** by default, in `check`, `check --gate` and `brief` — promoted to a blocking Ownership Challenge (`ChallengeOpen` Err under `--gate`) **only** inside symbols bound to an active `Rule`: directly by `ImplementsRule`, or by `Implements` of a Tag that is defined or referenced in the facet holding that active `Rule` (the agent-written `Rule.tag` field is ignored, since it is unvalidated). A swallowed `catch` outside such a symbol never blocks.
-   - **Blocking challenges are listed in full and first.** `sigil brief` prints `## Ownership challenges (N blocking, shown in full; others <=3)`; each blocking challenge (a rule-bound seed, or an `erosion:<Comp>` that is open or only `STAMPED`) carries a `[blocking]` marker and is never capped. Only non-blocking challenges (answered ones and non-rule-bound catches) share the three-line cap. `brief` runs `check` with its own `--base` (directory or git ref), so `erosion:<Comp>` appears only when a base is given.
+### 6.4 Contract Sign-Off & Risk-First `sigil brief`
+`sigil brief` emits four zero-score sections designed for fast local human inspection after an agent session:
+1. **Line-1 Contract-Erosion Red Box** *(Diff Mode `--base <ref|dir>` or `--git-diff <range>`, only shown when non-zero):* Rules/Forbids dropped · Facets hollowed · `Allows`/`OnlyImporter` widened · Config weakened (`strict` downgraded, `exclude` added, `scope` narrowed) · New `Waives` / `ratchet.lock` growth · Linked tests unrun · `STAMPED` erosion answers · `.sigil` spec size/facet growth.
+2. **Blast-Radius Hotspots & Contract Sign-Off Items:**
+   - Reverse import / call-graph (`--blast`, Phase 3) blast radius for touched files.
+   - Open contract-level sign-off items (`erosion:<Comp>` under `--base`, `AnchorLost`, `ObligationUnbindable`) shown in full — **zero `catch_swallow` AST quiz noise** (removed in Phase 3).
 3. **Tag-Linked Rationale Context (`decisions`):** Only `decisions` facets sharing a Tag or Group with touched facets/symbols.
-4. **Raw Verification Summary:** Exact error/warn/info counts, **visible rule counts (`rules proven N / open N / unrun N / refuted N / conflict N`; rules with no bound test count as `open`)**, Rule-to-facet ratio, ratchet/waiver counts, zero composite scores.
+4. **Raw Verification Summary:** Exact error/warn/info counts, **visible rule counts (`rules proven N / open N / unrun N / refuted N / conflict N`; rules with no bound test count as `open`)**, Rule-to-facet ratio, `.sigil` facet/line size summary, ratchet/waiver counts, zero composite scores.
 
 ---
 
 ## 7. CLI Surface, Packaging & Skills (v0.1)
 
 - **Single binary `sigil`** (2-crate Rust workspace: pure frontend `crates/sigil-core` + CLI/engine `sigil`; zero `egglog`, zero API keys/HTTP client):
-  `init`, `fmt [--check]`, `map`, `ratchet`, `check`, `sync`, `test --`, `brief`, `answer`, `waive`, `merge-driver`. Implemented through Phase 2C: `map`, `ratchet`, `check`, `sync`, `brief`, `answer`, `fmt`, `test --`.
+  `init`, `fmt [--check]`, `map`, `ratchet`, `check`, `sync`, `test --`, `brief`, `answer`, `waive`. Implemented through Phase 2C: `map`, `ratchet`, `check`, `sync`, `brief`, `answer`, `fmt`, `test --`. *(`merge-driver` deferred post-v0.1.)*
 - **Exit codes:** `check` exits `1` when any `Err` diagnostic exists; `sync --apply` exits `1` on any rejected or stale handle; operational failures (usage errors, `--gate` without `--base`, "workspace busy" after the 10 s write-lock wait, an unreadable `--ingest` report, a missing runner) exit `2`; `test --` otherwise exits with the wrapped command's code. `answer` takes `<Comp> <challenge> --kind ... [--text ...] [--base <dir|ref>]`.
 - **2 flat `<80`-line skills** (`skills/sigil-author.md`, `skills/sigil-review.md`):
-  - Explicitly forbid reading/editing `.sigil/*` and forbid agents from answering human challenges.
-  - Document `Kernel`, `Target::Tag`, `Pkg`/`Path` literal-prose rule, `this pack / after this pack` loop termination, and emitting `Rule` **only** for test-assertable constraints (preventing paraphrase `Rule` inflation).
+  - Explicitly forbid reading/editing `.sigil/*` and forbid agents from signing off human contract overrides (`sigil answer`).
+  - Enforce **compact, contract-level `.sigil` prose** (no line-by-line implementation slop in `.sigil` files), and document `Kernel`, `Target::Tag`, `Pkg`/`Path` literal-prose rule, `this pack / after this pack` loop termination, and emitting `Rule` **only** for test-assertable constraints.
 
 ---
 
-## 8. Empirical Kill Ledger (Settled by Spikes A–D — Do Not Re-Add Without New Evidence)
+## 8. Empirical Kill & Deferral Ledger (Do Not Re-Add Without New Evidence)
 
-To keep v0.1 lean and prevent scope creep, these 6 subsystems were empirically tested or formally refuted and **permanently dropped from v0.1**:
+To keep v0.1 lean and focused on the 4 local human+agent pillars, these subsystems were empirically refuted or explicitly deferred post-v0.1:
 
-| Dropped Idea | Empirical Evidence | Reason Killed |
+| Dropped / Deferred Idea | Evidence / Reason | Status |
 |---|---|---|
-| **`egglog` v0.1 kernel (`1B1`/`1B2`)** | Bakeoff + 567-LOC Rust spike | Plain Rust implements all real `slotted` laws with native negation & Belnap polarity at ~1/5 the complexity; lazy `.egg` laws deferred to v0.2 only if users ask. |
-| **LLM `Inferred` / `CleanRoom` badges (`2A`)** | Bakeoff security audit | Forgeable by any coding agent with shell access; replaced by executable `Proven` + human Ownership Challenges (`2B`). |
-| **`sigil mine` offline transcript scraper (Spike A)** | 20 real `~/.claude/projects` sessions | **50% precision** (`8/16`), 4/20 sessions had 0 candidates, 34–62% file edits via `Bash`. *(Live capture-at-the-source hook is a separate future idea.)* |
-| **Diff-scoped `UnexplainedBranch` alarm (Spike B)** | 20 real commits + 5 planted bugs | **6.53 alerts/commit**, blind judge **1 REAL / 59 NOT** (`catch_swallow` 0/19 real). |
-| **`ProofVacuous` 3-op micro-mutator (Spike C)** | 5 sham + 3 real TS tests | Flagged only **1/5 shams** (4/5 killed flip mutants by crashing, not assertions); 2/3 real targets had 0 mutable operators (`Inapplicable`). |
-| **`fold-diff` AST refactor folder (Spike D)** | 5 refactor PRs + Trojan bug | **68.75%** untuned (<70%), 827 LOC (2.4× budget), flagged Trojan bug for wrong reason. *(Only 30-LOC comment/reorder folding was 100%.)* |
+| **`egglog` v0.1 kernel (`1B1`/`1B2`)** | Bakeoff + 567-LOC Rust spike | Killed for v0.1 — plain Rust handles all real `slotted` laws with native negation & Belnap polarity at ~1/5 the complexity. |
+| **LLM `Inferred` / `CleanRoom` badges (`2A`)** | Bakeoff security audit | Killed — forgeable by any agent with shell access; replaced by executable `Proven` tests. |
+| **`sigil mine` offline transcript scraper (Spike A)** | 20 real `~/.claude/projects` sessions | Killed — **50% precision** (`8/16`), 4/20 sessions had 0 candidates, 34–62% file edits via `Bash`. |
+| **Diff-scoped `UnexplainedBranch` & `catch_swallow` quiz (Spike B)** | 20 real commits + 5 planted bugs | Killed — **6.53 alerts/commit**, blind judge **1 REAL / 59 NOT** (`catch_swallow` 0/19 real); removed completely in Phase 3. |
+| **`ProofVacuous` 3-op micro-mutator (Spike C)** | 5 sham + 3 real TS tests | Killed — flagged only **1/5 shams**; 2/3 real targets had 0 mutable operators. |
+| **`fold-diff` AST refactor folder (Spike D)** | 5 refactor PRs + Trojan bug | Killed — **68.75%** untuned (<70%), 827 LOC (2.4× budget), flagged Trojan bug for wrong reason. |
+| **PR / multi-dev Git ceremony (`merge-driver`, `.gitattributes`, `MergeDriverMissing`)** | v0.6 scope focus on local human+agent workflow | Deferred post-v0.1 — PR diff collapsing and multi-branch JSONL merge drivers are unnecessary for local human+agent development. |
 
 ---
 
-## 9. Phased Implementation Plan (Evolving the Validated 2,716-LOC Spike → Full v0.1)
+## 9. Phased Implementation Plan (Evolving the Validated Spike → Full v0.1)
 
-1. **Phase 1 — Split into Two Ordered Sub-Plans (Planned under `docs/plans/`):**
-   - **Sub-plan 1A — Frontend ([2026-12-07-1452-feat-sigil-core-frontend-plan.md](./docs/plans/2026-12-07-1452-feat-sigil-core-frontend-plan.md)):** Vendor upstream Apache-2.0 `packages/core` as `crates/sigil-core/` with isolated `src/v2/` tokenizer/matcher/canonical-reflow formatter (`sigil fmt [--check]`), replace `src/design.rs`/config boilerplate via adapter, pass pinned `slotted` ref-diff gate + negative corpus + `fmt`→0 `IrStale` + all 11 spike tests with re-baselined `slotted` shas.
-   - **Sub-plan 1B — Engine Amendments ([2026-12-07-1501-feat-sigil-engine-amendments-plan.md](./docs/plans/2026-12-07-1501-feat-sigil-engine-amendments-plan.md)):** Apply `VALIDATION_REPORT.md` amendments #1–#8 + Spike E fixes E1–E5 (E6–E7 in Phase 4) + `FactsHollowed` TTY `erosion:<Comp>` escape hatch + rule-bound-only `catch_swallow` + workspace lockfile (`.sigil/cache/.write.lock`, 10s wait → exit 2) + per-symbol bind TOCTOU + removal of the spike's vocabulary-as-code toggle and substring `test_exists` + clippy cleanup. Gate: 20 tested Phase 1 diagnostics (18 core + `ConfigAmbiguousScope`, `PackStale`) + clippy clean. **Implemented 2026-12-07** (see [PROGRESS.md](./PROGRESS.md)). *(`Extractor` trait deferred to Phase 2.)*
-2. **Phase 2 — Multi-Language Extractors & Test Runner Wrapper:**
-   - **2A (delivered):** `Extractor`/`Resolver` boundary, complete TS extractor (`tsconfig` paths, `Class.method` SymIds, `export =`, dynamic `import()`, `.each` tests) and Rust extractor (`Cargo.toml`, `#[cfg(test)]`, `mod` visibility, stdlib trait filter). **2B (delivered):** Python extractor and resolver (`pyproject.toml` roots, `__all__`, `if TYPE_CHECKING:`, leaf-only edges), the per-file `ast.json` cache with `--no-cache`, virtualenv walk skips, and a brownfield stress test on `sigil-v2` itself and on Hono `v5.0.0`.
-   - **2C (delivered):** `sigil test -- <cmd>` with `--report`/`--ingest` (JUnit XML, `cargo test` and `cargo nextest` output, `pytest` JSON, Vitest/Jest JSON), fail-closed per-test matching, the `ambiguous` section and `AmbiguousTestMatch` as the 21st gated diagnostic (see §6.2).
-   - *(Stress test of `sigil map` + `sigil ratchet` on a real ≥50-file TS/Rust repo: done in 2B, `tests/stress.rs`.)*
-3. **Phase 3 — `sigil brief --git-diff`, `sigil merge-driver` & `sigil init`:**
-   - Wire native `--git-diff <range>` + call-graph `--blast` into `sigil brief`, ship `sigil merge-driver %O %A %B` + `.gitattributes` scaffolding + `MergeDriverMissing`.
-4. **Phase 4 — 2 Stateless Skills & Self-Hosting Dogfood:**
-   - Finalize `<80`-line `skills/sigil-author.md` and `skills/sigil-review.md` and run a real-LLM compile test on an **unseen** multi-component design (plus self-hosting dogfood on `sigil-v2`'s own Rust crates).
+1. **Phase 1 — Frontend & Engine Amendments (Delivered 2026-12-07):**
+   - **1A (`crates/sigil-core` + `sigil fmt`):** [2026-12-07-1452-feat-sigil-core-frontend-plan.md](./docs/plans/2026-12-07-1452-feat-sigil-core-frontend-plan.md) — Delivered.
+   - **1B (Engine Amendments & Cleanup):** [2026-12-07-1501-feat-sigil-engine-amendments-plan.md](./docs/plans/2026-12-07-1501-feat-sigil-engine-amendments-plan.md) — Delivered.
+2. **Phase 2 — Multi-Language Extractors, `ast.json` Cache & Test Runner Wrapper (Delivered 2026-12-08–09):**
+   - **2A (`Extractor`/`Resolver`, TS completion, Rust):** Delivered.
+   - **2B (Python, racily-clean `ast.json` cache, `sigil-v2` + Hono `v5.0.0` stress test):** Delivered.
+   - **2C (`sigil test -- <cmd>`, `--report`, `--ingest`, 5 runner formats, `AmbiguousTestMatch`):** Delivered (639 tests green, clippy clean).
+3. **Phase 3 — Local Comprehension, Anti-Tampering & CLI Completion (Next):**
+   - **Remove `catch_swallow` / `ChallengeOpen` & `MergeDriverMissing`:** Drop AST catch-swallow extraction/challenges (`answers/` stays strictly for `erosion:<Comp>` sign-off & `REFUTED` overrides); lock the complete 20-code v0.1 diagnostic gate.
+   - **Contract & config tampering guard under `--gate --base`:** Catch agent weakening of `.sigil/config.json` (`strict` downgrade, added `exclude` globs) and widened `Allows`/`OnlyImporter` in `check --gate` and `brief` Red Box, plus `.sigil` spec size/facet-growth visibility in `brief`.
+   - **`sigil brief --git-diff <range>` & call-graph `--blast`:** Native Git diff range inspection + symbol-level call/reference blast radius for fast post-session human comprehension.
+   - **`sigil init [--from-map]`, `sigil waive`, and `sigil ratchet --from-map`:** Complete the v0.1 local CLI surface (no `merge-driver` / `.gitattributes`).
+4. **Phase 4 — 2 Stateless Anti-Slop Skills & Self-Hosting Dogfood:**
+   - Finalize `<80`-line `skills/sigil-author.md` (enforcing compact, contract-level `.sigil` prose) and `skills/sigil-review.md` (local `brief --git-diff`, `test --`, `check --gate`), run a real-LLM compile test on an **unseen** multi-component design, and self-host Sigil v2 on `sigil-v2`'s own Rust crates.

@@ -172,19 +172,18 @@ fn the_injected_flags_reach_the_runner_and_its_report_is_read() {
     let ws = linked("inject");
     let fixture = write_fixture(&ws, "pytest-xunit1.xml", "fx.xml");
     let bin = fake_pytest("inject");
-    let (code, _, err) = sigil(&ws, &["test", "--", "pytest", "tests"], &[("PATH", &bin.path()), ("FIXTURE", fixture.to_str().unwrap())]);
+    let tmp = std::env::temp_dir().join(format!("sigil-tmpdir-{}-cleanup", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+    let (code, _, err) =
+        sigil(&ws, &["test", "--", "pytest", "tests"], &[("PATH", &bin.path()), ("FIXTURE", fixture.to_str().unwrap()), ("TMPDIR", tmp.to_str().unwrap())]);
     assert_eq!(code, 0, "{err}");
     let id = |t: &str| format!("tests/test_booking.py::{t}");
     assert_eq!(ws.outcome(&id("test_rejects_overlap")).as_deref(), Some("Pass"));
     assert_eq!(ws.outcome(&id("test_fails_on_purpose")).as_deref(), Some("Fail"));
     assert_eq!(ws.outcome(&id("test_is_skipped")), None);
-    assert!(
-        !std::fs::read_dir(std::env::temp_dir())
-            .unwrap()
-            .flatten()
-            .any(|e| e.file_name().to_string_lossy().starts_with(&format!("sigil-test-{}-", std::process::id()))),
-        "the temporary report directory is removed"
-    );
+    assert_eq!(std::fs::read_dir(&tmp).unwrap().count(), 0, "the temporary report directory is removed from the child's TMPDIR");
+    let _ = std::fs::remove_dir_all(&tmp);
 }
 
 // ---- exit codes (R4, R12) ----
@@ -308,6 +307,25 @@ fn an_ingested_report_older_than_an_edited_closure_file_records_nothing_for_that
 }
 
 #[test]
+fn a_relative_root_reads_the_explicit_report_where_the_command_wrote_it() {
+    let ws = linked("relative-root");
+    write_fixture(&ws, "vitest.json", "fixture.json");
+    ws.write("script.sh", "cp fixture.json out.json\n");
+    let parent = ws.root.parent().unwrap();
+    let name = ws.root.file_name().unwrap();
+    let o = Command::new(env!("CARGO_BIN_EXE_sigil"))
+        .current_dir(parent)
+        .args(["test", "--root"])
+        .arg(name)
+        .args(["--report", "vitest-json:out.json", "--", "sh", "script.sh"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(0), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(ws.outcome(&smoke()).as_deref(), Some("Pass"));
+}
+
+#[test]
 fn a_report_path_that_existed_before_and_was_not_rewritten_exits_2_and_is_not_read() {
     let ws = linked("stale-report");
     write_fixture(&ws, "vitest.json", "out.json");
@@ -322,7 +340,7 @@ fn a_report_path_that_existed_before_and_was_not_rewritten_exits_2_and_is_not_re
 
 #[test]
 fn editing_a_support_file_after_an_ingest_turns_the_rule_unrun() {
-    let ws = linked("support");
+    let ws = proofs_ws("stest-support");
     ws.write("tests/conftest.py", "import pytest\n");
     let t = "tests/test_booking.py::test_rejects_overlap";
     link(&ws, "r_window", t);
@@ -331,7 +349,7 @@ fn editing_a_support_file_after_an_ingest_turns_the_rule_unrun() {
     let (code, _, err) = sigil(&ws, &["test", "--ingest", "pytest-json:py.json"], &[]);
     assert_eq!(code, 0, "{err}");
     assert_eq!(ws.outcome(t).as_deref(), Some("Pass"));
-    // `r_window` is linked to the TS smoke test as well; the Python half is what this checks
+    assert_eq!(ws.check(&[]).rule(RULE), "Proven");
     let before = ws.proofs()["tests"][t]["dep_closure_hash"].clone();
     ws.write("tests/conftest.py", "import pytest\nX = 1\n");
     let after = sigil::kernel::World::load(&ws.root).unwrap().dep_closure_hash("tests/test_booking.py");

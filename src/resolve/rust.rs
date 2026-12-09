@@ -255,13 +255,16 @@ impl Resolver for RustResolver {
                 let c = &self.cargo.crates[r.krate];
                 let (dir, file) = r.file.rsplit_once('/').unwrap_or(("", &r.file));
                 let stem = file.strip_suffix(".rs").unwrap_or(file);
-                // `src/main.rs` is named after the package, `x/main.rs` after its directory, `x.rs` after its stem
+                // `src/main.rs` is named after the package, `src/bin/x/main.rs` and `tests/x/main.rs` after their directory,
+                // every other file (`tests/main.rs`, `src/bin/main.rs`, `x.rs`) after its stem
                 let own = if file != "main.rs" {
                     stem
                 } else if dir == join(&c.dir, "src").unwrap_or_default() {
                     c.package.as_str()
-                } else {
+                } else if matches!(dir.rsplit_once('/'), Some((parent, _)) if parent == join(&c.dir, "tests").unwrap_or_default() || parent == join(&c.dir, "src/bin").unwrap_or_default()) {
                     dir.rsplit('/').next().unwrap_or(dir)
+                } else {
+                    stem
                 };
                 let name = if r.kind == TargetKind::Lib { c.lib_name.clone() } else { own.to_string() };
                 let modules = self.trees[id].iter().filter(|(_, n)| n.chain.is_empty()).map(|(p, n)| (p.clone(), n.file.clone())).collect();

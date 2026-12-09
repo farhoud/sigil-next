@@ -100,7 +100,6 @@ fn nextest_version(argv: &[String]) -> Result<String, String> {
 }
 
 fn run_command(root: &Path, argv: &[String], explicit: Option<(Fmt, PathBuf)>, opts: &LoadOpts, wait: Duration) -> Result<TestRun, String> {
-    let explicit = explicit.map(|(f, p)| (f, root.join(p)));
     let planned = plan::plan(argv, explicit.clone(), &PlanEnv::from_process())?;
     if explicit.is_none() && planned.runner == Some(Runner::Nextest) {
         plan::check_nextest_version(&nextest_version(argv)?)?;
@@ -193,7 +192,7 @@ fn read_report(p: &Plan, report: Option<&(Fmt, PathBuf)>, before: Option<&Snap>,
 
 /// `--ingest`: record a report that exists already, against the code as it is now, test by test.
 fn ingest(root: &Path, fmt: Fmt, path: &Path, opts: &LoadOpts, wait: Duration) -> Result<TestRun, String> {
-    // a relative path is the user's, resolved against the command's working directory; an absolute one replaces the root
+    // a relative path is relative to the workspace root (the command's working directory too); an absolute one replaces it
     let path = root.join(path);
     let report_mtime = std::fs::metadata(&path).and_then(|m| m.modified()).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     let text = std::fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
