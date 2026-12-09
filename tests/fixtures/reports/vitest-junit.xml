@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<testsuites name="vitest tests" tests="13" failures="2" errors="0" time="0.004407417">
+    <testsuite name="tests/booking.test.ts" timestamp="2026-12-09T16:15:53.376Z" hostname="host" tests="13" failures="2" errors="0" skipped="2" time="0.004407417">
+        <testcase classname="tests/booking.test.ts" name="Booking &gt; rejects overlapping confirmed bookings" time="0.000623083">
+        </testcase>
+        <testcase classname="tests/booking.test.ts" name="Booking &gt; allows adjacent bookings" time="0.000105583">
+        </testcase>
+        <testcase classname="tests/booking.test.ts" name="Booking &gt; window 1 days" time="0.000072084">
+        </testcase>
+        <testcase classname="tests/booking.test.ts" name="Booking &gt; window 2 days" time="0.000151792">
+        </testcase>
+        <testcase classname="tests/booking.test.ts" name="Booking &gt; window 3 days" time="0.000047666">
+        </testcase>
+        <testcase classname="tests/booking.test.ts" name="Booking &gt; fails on day 1" time="0.000089917">
+        </testcase>
+        <testcase classname="tests/booking.test.ts" name="Booking &gt; fails on day 2" time="0.001944667">
+            <failure message="expected 2 to be 1 // Object.is equality" type="AssertionError">
+AssertionError: expected 2 to be 1 // Object.is equality
+
+- Expected
++ Received
+
+- 1
++ 2
+
+ ❯ tests/booking.test.ts:12:15
+            </failure>
+        </testcase>
+        <testcase classname="tests/booking.test.ts" name="Booking &gt; pair a" time="0.000059541">
+        </testcase>
+        <testcase classname="tests/booking.test.ts" name="Booking &gt; pair b" time="0.000282291">
+        </testcase>
+        <testcase classname="tests/booking.test.ts" name="Booking &gt; is skipped" time="0">
+            <skipped/>
+        </testcase>
+        <testcase classname="tests/booking.test.ts" name="Booking &gt; is a todo" time="0">
+            <skipped/>
+        </testcase>
+        <testcase classname="tests/booking.test.ts" name="smoke" time="0.000104375">
+        </testcase>
+        <testcase classname="tests/booking.test.ts" name="fails on purpose" time="0.000289167">
+            <failure message="expected 1 to be 2 // Object.is equality" type="AssertionError">
+AssertionError: expected 1 to be 2 // Object.is equality
+
+- Expected
++ Received
+
+- 2
++ 1
+
+ ❯ tests/booking.test.ts:24:13
+            </failure>
+        </testcase>
+    </testsuite>
+</testsuites>
