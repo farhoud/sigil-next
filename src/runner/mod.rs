@@ -5,8 +5,10 @@
 pub mod jsjson;
 pub mod junit;
 pub mod matcher;
+pub mod merge;
 pub mod plan;
 pub mod pyjson;
+pub mod run;
 pub mod rust_out;
 
 /// A report format a user can name in `--report <fmt>:<path>` or `--ingest <fmt>:<path>`.

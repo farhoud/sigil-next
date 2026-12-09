@@ -99,23 +99,37 @@ impl World {
     /// Sound-ish `dep_closure_hash`: normalized-AST hashes of a test file, its local import closure and the
     /// test-support files no import reaches (Rust `mod` children, pytest `conftest.py`).
     pub fn dep_closure_hash(&self, file: &str) -> String {
-        let (mut seen, mut q) = (BTreeSet::new(), vec![file.to_string()]);
-        let mut parts = vec![];
+        let mut parts: Vec<String> = self
+            .closure(file)
+            .into_iter()
+            .map(|(f, ff)| match ff {
+                Some(ff) => format!("{f}={}", ff.hash),
+                None => format!("{f}={}", sha_hex(&[&std::fs::read_to_string(self.root.join(&f)).unwrap_or_default()])),
+            })
+            .collect();
+        parts.sort();
+        sha_hex(&[&parts.join("|")])[..16].to_string()
+    }
+    /// The extracted files a test file's proof hash covers: the file, its import closure and its test-support files.
+    /// A file with no extracted facts (a hash fallback read from disk) is not listed.
+    pub fn dep_closure_files(&self, file: &str) -> Vec<String> {
+        self.closure(file).into_iter().filter(|(_, ff)| ff.is_some()).map(|(f, _)| f).collect()
+    }
+    /// The closure walk behind the proof hash: imports and support files, each file once.
+    fn closure(&self, file: &str) -> Vec<(String, Option<&FileFacts>)> {
+        let (mut seen, mut q, mut out) = (BTreeSet::new(), vec![file.to_string()], vec![]);
         while let Some(f) = q.pop() {
             if !seen.insert(f.clone()) {
                 continue;
             }
-            match self.code.get(&f) {
-                Some(ff) => {
-                    parts.push(format!("{f}={}", ff.hash));
-                    q.extend(self.resolved.import_files(&f, ff).map(String::from));
-                    q.extend(self.resolved.support_files(&f).iter().cloned());
-                }
-                None => parts.push(format!("{f}={}", sha_hex(&[&std::fs::read_to_string(self.root.join(&f)).unwrap_or_default()]))),
+            let ff = self.code.get(&f);
+            if let Some(ff) = ff {
+                q.extend(self.resolved.import_files(&f, ff).map(String::from));
+                q.extend(self.resolved.support_files(&f).iter().cloned());
             }
+            out.push((f, ff));
         }
-        parts.sort();
-        sha_hex(&[&parts.join("|")])[..16].to_string()
+        out
     }
     /// `file::<title path>`: exact match against the file's parsed test declarations.
     pub fn test_exists(&self, id: &str) -> bool {

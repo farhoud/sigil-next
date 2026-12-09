@@ -533,3 +533,31 @@ impl Ws {
         }
     }
 }
+
+// ---- a workspace with a rule linked to tests (2C) ----
+
+/// The `slotted-implementation` fixture compiled to the rule `Booking:r_window`, with the recorded report sources written.
+pub fn proofs_ws(tag: &str) -> Ws {
+    let ws = fixture("slotted-implementation", tag);
+    ws.config_components(json!({"Booking": {"scope": ["src/booking.ts"]}}));
+    ws.compile(&impl_golden, &|_, _, _| None);
+    ws.write_report_sources();
+    ws
+}
+
+/// Link `rule` of `Booking` to the test id `test`.
+pub fn link(ws: &Ws, rule: &str, test: &str) {
+    let r = ws.apply(&json!({"pack_id": "direct", "items": [{"new": "TestedBy", "comp": "Booking", "rule": rule, "test": test}]}).to_string());
+    assert_eq!(r["committed"].as_array().unwrap().len(), 1, "{r}");
+}
+
+impl Ws {
+    /// `proofs.json` as JSON (`null` when absent).
+    pub fn proofs(&self) -> Value {
+        serde_json::from_str(&self.read(".sigil/cache/proofs.json")).unwrap_or(Value::Null)
+    }
+    /// The recorded outcome of a test id, if any.
+    pub fn outcome(&self, id: &str) -> Option<String> {
+        self.proofs()["tests"][id]["outcome"].as_str().map(String::from)
+    }
+}

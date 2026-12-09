@@ -18,7 +18,8 @@ impl Args {
     }
     /// Positional args: everything that is neither a `--flag` nor the value of a value-taking flag.
     fn pos(&self) -> Vec<String> {
-        const WITH_VAL: [&str; 9] = ["--root", "--base", "--scope", "--component", "--kind", "--text", "--apply", "--files", "--format"];
+        const WITH_VAL: [&str; 11] =
+            ["--root", "--base", "--scope", "--component", "--kind", "--text", "--apply", "--files", "--format", "--report", "--ingest"];
         let mut out = vec![];
         let mut skip = false;
         for a in &self.0 {
@@ -41,8 +42,13 @@ fn die(m: &str) -> ! {
 
 fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
-    let Some(cmd) = argv.first().cloned() else { die("usage: sigil <map|ratchet|check|sync|answer|brief|fmt> ...") };
-    let a = Args(argv[1..].to_vec());
+    let Some(cmd) = argv.first().cloned() else { die("usage: sigil <map|ratchet|check|sync|answer|brief|fmt|test> ...") };
+    // `sigil test` takes the wrapped command after the first `--`: its own flags are never read as sigil's.
+    let (own, wrapped) = match argv.iter().position(|x| x == "--") {
+        Some(i) if cmd == "test" => (&argv[1..i], Some(argv[i + 1..].to_vec())),
+        _ => (&argv[1..], None),
+    };
+    let a = Args(own.to_vec());
     let root = PathBuf::from(a.val("--root").unwrap_or_else(|| ".".into()));
     // `--no-cache` skips both reading and writing `.sigil/cache/ast.json` (it is the only cache control besides deleting it).
     let opts = LoadOpts { cache: if a.flag("--no-cache") { CacheMode::Off } else { CacheMode::ReadWrite }, ..LoadOpts::default() };
@@ -159,6 +165,28 @@ fn main() {
                     exit(1)
                 }
             }
+        }
+        "test" => {
+            use sigil::runner::run::{parse_report_arg, run_test_wait, Request};
+            let report = a.val("--report").map(|r| parse_report_arg(&r).unwrap_or_else(|e| die(&e)));
+            let req = match (a.val("--ingest"), wrapped) {
+                (Some(_), Some(_)) => die("--ingest runs no command: drop the `--` part"),
+                (Some(i), None) if report.is_some() => die(&format!("--ingest and --report cannot be combined (ingest {i} alone)")),
+                (Some(i), None) => {
+                    let (fmt, path) = parse_report_arg(&i).unwrap_or_else(|e| die(&e));
+                    Request::Ingest { fmt, path }
+                }
+                (None, Some(argv)) => Request::Command { argv, explicit: report },
+                (None, None) => die("usage: sigil test [--report <fmt>:<path>] -- <cmd> | sigil test --ingest <fmt>:<path>"),
+            };
+            let r = run_test_wait(&root, req, &opts, LOCK_WAIT).unwrap_or_else(|e| die(&e));
+            for l in &r.summary {
+                eprintln!("{l}");
+            }
+            for d in &r.diags {
+                eprintln!("{:<5} {:<22} {:<28} {}", format!("{:?}", d.sev), d.code, d.at, d.msg);
+            }
+            exit(r.code);
         }
         _ => die("unknown command"),
     }
