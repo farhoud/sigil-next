@@ -6,7 +6,7 @@ use crate::design::{Design, Facet};
 use crate::evidence;
 use crate::extract::{load_code_with, CacheStats, FileFacts, Imp, LoadOpts};
 use crate::resolve::{Resolution, Resolved, Tail};
-use crate::store::{self, Answer, Binding, Fact, IrRow, Proof, Prot, RatchetEntry, RowError, StateErr, Store, Target};
+use crate::store::{self, Ambiguity, Answer, Binding, Fact, IrRow, Proof, Prot, RatchetEntry, RowError, StateErr, Store, Target};
 use crate::{sha_hex, Diag, Sev};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -29,6 +29,8 @@ pub struct World {
     pub answers: Vec<Answer>,
     pub ratchet: BTreeMap<String, RatchetEntry>,
     pub proofs: BTreeMap<String, Proof>,
+    /// Test ids a runner could not tie to exactly one test: they carry no proof, whatever `proofs` holds.
+    pub ambiguous: BTreeMap<String, Ambiguity>,
     pub files: Vec<String>,
     pub code: BTreeMap<String, FileFacts>,
     /// One resolution per `(importing file, specifier)`: the only way the kernel maps a specifier to a file or package.
@@ -49,6 +51,7 @@ impl World {
         let cfg = Config::load(root)?;
         let design = Design::load(root, &cfg);
         let st = Store::new(root);
+        let proofs_file = st.proofs_file();
         let (ir, mut state_errs) = st.ir();
         let (bindings, e) = st.bindings();
         state_errs.extend(e);
@@ -76,7 +79,8 @@ impl World {
             bindings,
             answers,
             ratchet: st.ratchet(),
-            proofs: st.proofs(),
+            proofs: proofs_file.tests,
+            ambiguous: proofs_file.ambiguous,
             files,
             code,
             resolved,
@@ -794,6 +798,7 @@ pub fn check(w: &World, o: &Opts) -> Result<Report, String> {
         })
         .collect();
     r.diags.extend(law4);
+    r.diags.extend(ambiguity_diags(w, &w.ambiguous).into_iter().filter(|d| r.rules.contains_key(&d.at)));
 
     // Challenges: only a blocking one (rule-bound seed) is `Err` under `--gate`; the rest are Info.
     let mut open = vec![];
@@ -961,6 +966,9 @@ fn rule_status(w: &World, c: &str, id: &str) -> &'static str {
         })
         .collect();
     let outcome = |t: &str| -> Option<&str> {
+        if w.ambiguous.contains_key(t) {
+            return None;
+        }
         let p = w.proofs.get(t)?;
         (p.dep_closure_hash == w.dep_closure_hash(t.split("::").next()?)).then_some(p.outcome.as_str())
     };
@@ -976,6 +984,29 @@ fn rule_status(w: &World, c: &str, id: &str) -> &'static str {
         _ if unrun => "Unrun",
         _ => "Open",
     }
+}
+
+/// `AmbiguousTestMatch` (Warn): one per (rule, ambiguous test id) where a `TestedBy` binding targets the id and the id
+/// is still in the test index. `check` passes the stored map and `sigil test` the merged one; an unlinked id is silent.
+pub fn ambiguity_diags(w: &World, ambiguous: &BTreeMap<String, Ambiguity>) -> Vec<Diag> {
+    let mut seen = BTreeSet::new();
+    let mut out = vec![];
+    for b in &w.bindings {
+        let Binding::TestedBy { comp, rule, test } = b else { continue };
+        let Some(a) = ambiguous.get(test) else { continue };
+        if !w.test_exists(test) || !seen.insert((comp.clone(), rule.clone(), test.clone())) {
+            continue;
+        }
+        let others = if a.candidates.is_empty() { a.results.join(", ") } else { a.candidates.join(", ") };
+        let why = if a.reason == "several-results" { "several results claim it" } else { "its result also matches" };
+        out.push(Diag::new(
+            "AmbiguousTestMatch",
+            Sev::Warn,
+            format!("{comp}:{rule}"),
+            format!("linked test `{test}` cannot be tied to one runner result ({why}: {others}); it carries no proof"),
+        ));
+    }
+    out
 }
 
 fn finish(mut r: Report) -> Report {

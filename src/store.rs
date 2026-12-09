@@ -139,10 +139,66 @@ pub struct RatchetEntry {
     pub imports: BTreeSet<String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Proof {
     pub outcome: String,
     pub dep_closure_hash: String,
+}
+
+/// A test id that a run could not tie to exactly one test (`AmbiguousTestMatch`), stored beside the proofs.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ambiguity {
+    /// `several-ids` (a result matched several ids) or `several-results` (an id was claimed by several results).
+    pub reason: String,
+    /// The other ids the same result matched.
+    #[serde(default)]
+    pub candidates: Vec<String>,
+    /// The runner's own names for the results involved.
+    #[serde(default)]
+    pub results: Vec<String>,
+}
+
+/// `.sigil/cache/proofs.json`: `tests` (id to outcome and hash), an optional `ambiguous` section keyed by id, and any
+/// other top-level key, which survives a rewrite. Maps are sorted and the text ends in a newline, so equal content
+/// is byte-identical.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ProofsFile {
+    pub tests: BTreeMap<String, Proof>,
+    pub ambiguous: BTreeMap<String, Ambiguity>,
+    pub extra: BTreeMap<String, serde_json::Value>,
+}
+
+impl ProofsFile {
+    pub fn parse(text: &str) -> ProofsFile {
+        let Ok(serde_json::Value::Object(top)) = serde_json::from_str::<serde_json::Value>(text) else { return ProofsFile::default() };
+        let mut out = ProofsFile::default();
+        for (k, v) in top {
+            match k.as_str() {
+                "tests" => out.tests = serde_json::from_value(v).unwrap_or_default(),
+                "ambiguous" => {
+                    if let serde_json::Value::Object(m) = v {
+                        out.ambiguous = m.into_iter().filter_map(|(id, e)| Some((id, serde_json::from_value(e).ok()?))).collect();
+                    }
+                }
+                _ => {
+                    out.extra.insert(k, v);
+                }
+            }
+        }
+        out
+    }
+
+    pub fn render(&self) -> String {
+        let mut top = serde_json::Map::new();
+        top.insert("tests".into(), serde_json::to_value(&self.tests).unwrap());
+        if !self.ambiguous.is_empty() {
+            top.insert("ambiguous".into(), serde_json::to_value(&self.ambiguous).unwrap());
+        }
+        for (k, v) in &self.extra {
+            top.insert(k.clone(), v.clone());
+        }
+        serde_json::to_string_pretty(&serde_json::Value::Object(top)).unwrap() + "\n"
+    }
 }
 
 /// A stored row that cannot be trusted: reported as `MalformedStateRow` at `at` (`<folder>/<Comp>.jsonl:<line>`).
@@ -251,10 +307,25 @@ impl Store {
     pub fn write_ratchet(&self, r: &BTreeMap<String, RatchetEntry>) -> std::io::Result<()> {
         write_atomic(&self.root.join(".sigil/ratchet.lock"), serde_json::to_string_pretty(r).unwrap() + "\n")
     }
+    pub fn proofs_path(&self) -> PathBuf {
+        self.root.join(".sigil/cache/proofs.json")
+    }
+    /// The recorded outcomes only; see [`Store::proofs_file`] for the whole file.
     pub fn proofs(&self) -> BTreeMap<String, Proof> {
-        let v: serde_json::Value =
-            std::fs::read_to_string(self.root.join(".sigil/cache/proofs.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
-        v.get("tests").and_then(|t| serde_json::from_value(t.clone()).ok()).unwrap_or_default()
+        self.proofs_file().tests
+    }
+    /// The whole `proofs.json`. A missing, unparseable or mistyped file reads as empty, and a malformed `ambiguous`
+    /// section never affects `tests`.
+    pub fn proofs_file(&self) -> ProofsFile {
+        std::fs::read_to_string(self.proofs_path()).ok().map(|s| ProofsFile::parse(&s)).unwrap_or_default()
+    }
+    /// Rewrite the whole file atomically, only when its bytes would change. Returns whether it wrote.
+    pub fn write_proofs(&self, p: &ProofsFile) -> std::io::Result<bool> {
+        let text = p.render();
+        if std::fs::read_to_string(self.proofs_path()).is_ok_and(|old| old == text) {
+            return Ok(false);
+        }
+        write_atomic(&self.proofs_path(), text).map(|()| true)
     }
 }
 

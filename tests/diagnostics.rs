@@ -770,9 +770,9 @@ fn config_ambiguous_scope_is_err_through_check() {
 
 // ---- the ledger ----
 
-/// The 20 gated diagnostics: DESIGN §5's 18 core codes plus the two operational ones that exist in Phase 1.
-/// `MergeDriverMissing` and `AmbiguousTestMatch` are deliberately not gated.
-const GATED: [&str; 20] = [
+/// The 21 gated diagnostics: DESIGN §5's 18 core codes plus the three operational ones that exist by Phase 2
+/// (`ConfigAmbiguousScope`, `PackStale`, `AmbiguousTestMatch`). `MergeDriverMissing` is deliberately not gated.
+const GATED: [&str; 21] = [
     "ForbiddenDependency",
     "ClosedWorldViolation",
     "VisibilityBreach",
@@ -793,6 +793,7 @@ const GATED: [&str; 20] = [
     "ChallengeOpen",
     "ConfigAmbiguousScope",
     "PackStale",
+    "AmbiguousTestMatch",
 ];
 
 /// `(key, test function, file relative to the crate root)`; the test triggers `key` directly and asserts its severity.
@@ -825,6 +826,7 @@ const LEDGER: &[Entry] = &[
     ("ChallengeOpen", "a_catch_in_an_implements_rule_bound_symbol_blocks_under_gate", "tests/amendments.rs"),
     ("ConfigAmbiguousScope", "config_ambiguous_scope_is_err_through_check", "tests/diagnostics.rs"),
     ("PackStale", "editing_the_bound_function_makes_the_bind_handle_pack_stale", "tests/amendments.rs"),
+    ("AmbiguousTestMatch", "ambiguity_for_a_linked_test_warns_and_leaves_the_rule_unrun_in_every_mode", "tests/proofs_store.rs"),
 ];
 
 const AES: [&str; 7] = ["AE1", "AE2", "AE3", "AE4", "AE5", "AE6", "AE7"];
@@ -885,15 +887,14 @@ fn from_disk(file: &str) -> Option<String> {
 
 #[test]
 fn every_gated_diagnostic_has_a_ledger_entry_naming_an_existing_test() {
-    assert_eq!(GATED.len(), 20);
+    assert_eq!(GATED.len(), 21);
     let set: std::collections::BTreeSet<&str> = GATED.iter().copied().collect();
-    assert_eq!(set.len(), 20, "GATED has duplicates");
+    assert_eq!(set.len(), 21, "GATED has duplicates");
     let p = ledger_problems(&GATED, LEDGER, &from_disk);
     assert!(p.is_empty(), "{p:#?}");
-    // the two operational codes outside the gate stay out of it
-    for k in ["MergeDriverMissing", "AmbiguousTestMatch"] {
-        assert!(!GATED.contains(&k) && !LEDGER.iter().any(|e| e.0 == k), "{k} is not a gated diagnostic");
-    }
+    // the one operational code outside the gate stays out of it
+    let k = "MergeDriverMissing";
+    assert!(!GATED.contains(&k) && !LEDGER.iter().any(|e| e.0 == k), "{k} is not a gated diagnostic");
 }
 
 #[test]
@@ -914,12 +915,10 @@ fn the_ledger_check_fails_when_an_entry_is_removed_misnamed_or_added_outside_the
     bad.push(("ForbiddenDependency", "x", "tests/missing.rs"));
     bad.push(("ForbiddenDependency", "x", "docs/x.rs"));
     assert_eq!(ledger_problems(&GATED, &bad, &from_disk).len(), 4);
-    // the two ungated operational codes are refused if someone adds them
-    for k in ["MergeDriverMissing", "AmbiguousTestMatch"] {
-        let mut with = LEDGER.to_vec();
-        with.push((k, "forbidden_dependency_is_err_in_every_mode", "tests/diagnostics.rs"));
-        assert_eq!(ledger_problems(&GATED, &with, &from_disk), [format!("{k}: not in the gated set")]);
-    }
+    // the ungated operational code is refused if someone adds it
+    let (k, mut with) = ("MergeDriverMissing", LEDGER.to_vec());
+    with.push((k, "forbidden_dependency_is_err_in_every_mode", "tests/diagnostics.rs"));
+    assert_eq!(ledger_problems(&GATED, &with, &from_disk), [format!("{k}: not in the gated set")]);
 }
 
 #[test]
