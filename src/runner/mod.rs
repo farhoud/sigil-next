@@ -5,6 +5,7 @@
 pub mod jsjson;
 pub mod junit;
 pub mod matcher;
+pub mod plan;
 pub mod pyjson;
 pub mod rust_out;
 
