@@ -258,7 +258,20 @@ fn an_unreadable_or_pre_epoch_file_gets_no_entry_and_is_re_read_every_time() {
     std::fs::write(ws.root.join("src/b.ts"), [0xff, 0xfe, 0xfd]).unwrap();
     set_mtime(&ws, "src/b.ts", T0);
     load(&ws, &late());
-    assert!(load(&ws, &late()).1.parsed.contains(&"src/b.ts".to_string()));
+    let again = load(&ws, &late()).1;
+    assert!(again.parsed.contains(&"src/b.ts".to_string()));
+    assert!(!again.wrote, "a file that can never be cached must not force an ast.json rewrite on every load");
+}
+
+#[test]
+fn a_changed_mtime_with_the_same_size_reparses() {
+    let ws = mixed("cache-mtime");
+    load(&ws, &late());
+    ws.write("src/a.ts", "export const a = 2;\n"); // same length as the original
+    set_mtime(&ws, "src/a.ts", T0 + 100);
+    let (facts, st) = load(&ws, &late());
+    assert_eq!(st.parsed, ["src/a.ts"]);
+    assert_eq!(facts, cold(&ws));
 }
 
 #[test]

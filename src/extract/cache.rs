@@ -140,12 +140,11 @@ pub fn load(root: &Path, files: &[String], opts: &LoadOpts) -> (BTreeMap<String,
         match (stamp, text.is_ok()) {
             (Some((size, mtime_ns)), true) => {
                 entries.insert((*f).clone(), Entry { size, mtime_ns, indexed_at_ns, facts: parsed.clone() });
+                changed = true;
             }
-            _ => {
-                entries.remove(*f);
-            }
+            // A file that can never be cached (unreadable, non-UTF-8, pre-epoch mtime) only dirties the file if it had an entry.
+            _ => changed |= entries.remove(*f).is_some(),
         }
-        changed = true;
         facts.insert((*f).clone(), parsed);
     }
     st.parsed.sort();
