@@ -1,6 +1,7 @@
 //! The extraction boundary: per-file extractors return language-neutral [`FileFacts`]; they read no other file and no
 //! config (workspace-level resolution lives in `crate::resolve`). The kernel, `map`, `brief` and `sync` consume only
 //! these facts and the resolver's table, never a language module.
+pub mod py;
 pub mod rust;
 pub mod ts;
 
@@ -17,6 +18,7 @@ pub enum Lang {
     #[default]
     Ts,
     Rust,
+    Py,
 }
 
 impl Lang {
@@ -25,6 +27,7 @@ impl Lang {
         match self {
             Lang::Ts => ts::TITLE_JOINER,
             Lang::Rust => rust::TITLE_JOINER,
+            Lang::Py => py::TITLE_JOINER,
         }
     }
 
@@ -34,6 +37,7 @@ impl Lang {
         match self {
             Lang::Ts => base.starts_with("index."),
             Lang::Rust => matches!(base, "lib.rs" | "mod.rs"),
+            Lang::Py => py::is_init_file(file),
         }
     }
 }
@@ -116,7 +120,7 @@ pub trait Extractor: Sync {
     fn extract(&self, path: &str, src: &str) -> FileFacts;
 }
 
-static EXTRACTORS: [&dyn Extractor; 2] = [&ts::TsExtractor, &rust::RustExtractor];
+static EXTRACTORS: [&dyn Extractor; 3] = [&ts::TsExtractor, &rust::RustExtractor, &py::PyExtractor];
 
 /// A Rust `use` inside an inline module carries its module chain in the spec (`in:a::b;crate::x`) so the resolver can
 /// start `self::` and `super::` from the right module. The extractor encodes and the resolver decodes through this pair.

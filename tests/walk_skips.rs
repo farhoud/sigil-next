@@ -15,6 +15,10 @@ fn virtualenvs_and_egg_info_are_skipped_but_app_code_is_walked() {
     ws.write("env/lib/x.py", "z = 1\n");
     ws.write("pkg.egg-info/top.py", "w = 1\n");
     assert_eq!(code_files(&ws), ["app/main.py"]);
+    // `map` goes through the same walk and lists only the app file.
+    let (code, out, _) = ws.run(&["map"]);
+    assert_eq!(code, 0);
+    assert!(out.contains("app/main.py") && !out.contains("requests") && !out.contains("env/lib") && !out.contains("top.py"), "{out}");
 }
 
 #[test]
