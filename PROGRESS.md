@@ -1,7 +1,7 @@
 # Sigil v2 Implementation Progress
 
 **Spec Baseline:** [DESIGN.md](./DESIGN.md) v0.6 · [OLOG.md](./OLOG.md) v0.6 · [PROBLEM.md](./PROBLEM.md) (v0.6) · [VALIDATION_REPORT.md](./VALIDATION_REPORT.md)  
-**Current Stage:** Phase 1A, 1B and **Phase 2 (2A, 2B, 2C) Done** (640 tests green at the end of 2C); **Phase 3A Done** (681 tests green, 1 ignored, clippy `-D warnings` & `cargo fmt` clean); **Phase 3B Planned & Reviewed** — ready for Phase 3B implementation  
+**Current Stage:** Phase 1A, 1B and **Phase 2 (2A, 2B, 2C) Done** (640 tests green at the end of 2C); **Phase 3A Done** (681 tests green, 1 ignored, clippy `-D warnings` & `cargo fmt` clean); **Phase 3B Done** (773 tests green, 1 ignored, clippy `-D warnings` & `cargo fmt` clean); Phase 4 not started  
 **Last Updated:** 2026-12-10
 
 > **Update Protocol:** Check off `[x]` only after code + tests land and pass `cargo test` and `cargo clippy --all-targets -- -D warnings`. Record exact test counts and command evidence in the [Session Log](#session-log).
@@ -19,7 +19,7 @@
 | **Phase 2B** | Python Extractor, Racily-Clean `ast.json` Cache & Brownfield Stress Gate | **Done** (branch `feat/sigil-core-frontend`) | [2B Plan](./docs/plans/2026-12-08-1044-feat-sigil-python-cache-stress-plan.md) (`U1–U9`, `AE1–AE11`, `ce-doc-review` passed); AE1–AE11 each with a passing test; 548 tests, clippy clean; Target A in the default run, Target B (Hono `v5.0.0`) run once |
 | **Phase 2C** | Executable Test Proof Wrapper (`sigil test -- <cmd>`) & 21-Code Gate | **Done** (branch `feat/sigil-core-frontend`) | [2C Plan](./docs/plans/2026-12-08-1048-feat-sigil-test-runner-proofs-plan.md) (`U1–U9`, `KTD1–KTD18`, reviewed & finalized); AE1–AE15 each with a passing test; 640 tests, clippy clean; live `cargo test` on a temp workspace |
 | **Phase 3A** | Remove `catch_swallow`/`ChallengeOpen`, Shared Base Reader, Contract/Config Anti-Tampering & `brief --git-diff` | **Done** (branch `feat/sigil-core-frontend`) | [3A Plan](./docs/plans/2026-12-09-2006-feat-sigil-contract-integrity-diff-review-plan.md) (`U1–U7`, `KTD1–KTD12` + hardening); AE1–AE14 + review #1/#3 each with a passing test; 681 tests, clippy clean; 20-code v0.1 gate in `tests/diagnostics.rs` |
-| **Phase 3B** | `sigil init [--from-map]`, `sigil ratchet --from-map`, `sigil waive` & Symbol-Level `brief --blast` | **Planned** | [3B Plan](./docs/plans/2026-12-09-2014-feat-sigil-cli-completion-blast-plan.md) (`U1–U9`, `KTD1–KTD12`, `ce-doc-review` passed) |
+| **Phase 3B** | `sigil init [--from-map]`, `sigil ratchet --from-map`, `sigil waive` & Symbol-Level `brief --blast` | **Done** (branch `feat/sigil-core-frontend`) | [3B Plan](./docs/plans/2026-12-09-2014-feat-sigil-cli-completion-blast-plan.md) (`U1–U9`, `KTD1–KTD12`); AE1–AE17 each with a passing test; 773 tests, clippy clean; 20-code gate unchanged |
 | **Phase 4** | 2 Stateless Anti-Slop Skills (`<80` lines) & Self-Hosting Dogfood | **Not Started** | Real-LLM unseen-design compile + `sigil check` green on `sigil-v2` itself |
 
 ---
@@ -32,8 +32,8 @@
 | JSONL store & schemas | `[x]` | `src/store.rs` (650 LOC) — typed `RowError`, `Target::Tag`, `Fact::Kernel`, `Fact::Imports { subject, target }`, required `declared_in`; `ir`/`bindings`/`answers` validated as untrusted; temp-file-plus-rename writes | None (1B) |
 | Deterministic Rust kernel | `[x]` | `src/kernel.rs` (966 LOC) + `src/challenge.rs` (173) + `src/evidence.rs` (160) — Belnap polarity, dual `TComp`/`TPath` BFS, `uses` vs `Depends`/`Imports` split, `Kernel` exemption, observed `OnlyImporter`, fail-closed `Probe`, `FabricatedTarget`, test-title index, erosion challenge | None (1B); further extractor work is Phase 2 |
 | `sigil sync` (`--pack`/`--apply`) | `[x]` | `src/sync.rs` (298 LOC) + `src/lock.rs` (54) — `<4K` HandleMap, AST rename auto-heal, pack header with `DONE` rule, per-symbol bind snapshots, workspace write lock | None (1B) |
-| `sigil map` & `sigil ratchet` | `[~]` | `src/map.rs` — 3-language X-Ray (TS/Rust/Python) + one-way baseline under write lock | Add `--from-map` (Phase 3) |
-| `sigil brief` & `sigil answer` | `[~]` | `src/brief.rs`, `src/base.rs`, `src/weaken.rs`, `src/gitdiff.rs` — one dir/git-ref `--base` reader, Red Box by weakening kind, sign-off section, `spec:` and growth lines, `--git-diff`, generalized `erosion:<Comp>` answers, TTY `answer [--base]` | Call-graph `--blast` (Phase 3B) |
+| `sigil map` & `sigil ratchet` | `[~]` | `src/map.rs` — 3-language X-Ray (TS/Rust/Python) + one-way baseline under write lock | None (3B delivered `--from-map`) |
+| `sigil brief` & `sigil answer` | `[~]` | `src/brief.rs`, `src/base.rs`, `src/weaken.rs`, `src/gitdiff.rs` — one dir/git-ref `--base` reader, Red Box by weakening kind, sign-off section, `spec:` and growth lines, `--git-diff`, generalized `erosion:<Comp>` answers, TTY `answer [--base]` | None (3B delivered `--blast`) |
 | Language extractors & cache | `[x]` | `src/extract/{mod,ts,rust,py,cache}.rs` + `src/resolve/` — TS/Rust/Python + racily-clean `ast.json` | None (2A–2B) |
 | `sigil fmt` | `[x]` | `src/fmt.rs` — all-or-nothing batch over core canonical reflow (`[paths...] [--check] [--format text/json]`) | None (1A) |
 | `sigil test -- <cmd>` | `[x]` | `src/runner/` — `cargo test`, `cargo nextest`, `pytest`, `vitest`, `jest`, JUnit, `--report`, `--ingest`, fail-closed `AmbiguousTestMatch` | None (2C) |
@@ -121,11 +121,11 @@
 - [x] **Drop `catch_swallow` / `ChallengeOpen` & `MergeDriverMissing`** *(3A U1)*: Remove AST swallowed-`catch`/`except` extraction and `ChallengeOpen` completely (keeping `answers/` strictly for `erosion:<Comp>` contract sign-off and human `REFUTED` overrides); remove `MergeDriverMissing` (deferred post-v0.1) so `tests/diagnostics.rs` locks the complete 20-code v0.1 diagnostic gate.
 - [x] **Contract & config tampering guard under `--gate --base`** *(3A U2–U5: shared `src/base.rs` reader, `src/weaken.rs` producer, three `FactsHollowed` variants, Red Box by kind, `spec:` and growth lines)*: Detect agent weakening of `.sigil/config.json` (`strict` downgrades, added `exclude` globs) and widened `Allows`/`OnlyImporter` in `check --gate` and `brief` Red Box; surface `.sigil` spec size/facet growth in `brief` to catch prose slop.
 - [x] **`sigil brief --git-diff <range>`** *(3A U6, `src/gitdiff.rs`)*: Native Git diff range support (in addition to directory `--base`) feeding the Line-1 Contract-Erosion Red Box and touched-file selection for fast post-session local review.
-- [ ] **Call-graph blast radius (`--blast`):** Upgrade `sigil brief` hotspots from reverse-import-only closure to symbol-level call/reference blast radius.
-- [ ] **`sigil init [--from-map]`, `sigil waive` & `sigil ratchet --from-map`:** Scaffold `.sigil/config.json` (no `.gitattributes` / `merge-driver`), add `waive`, and complete remaining local CLI ergonomics.
+- [x] **Call-graph blast radius (`--blast`)** *(3B U1–U4: `GitDiff.ranges`, `Imp.binds`, `src/blast.rs`, `brief --blast`)*: Upgrade `sigil brief` hotspots from reverse-import-only closure to symbol-level call/reference blast radius.
+- [x] **`sigil init [--from-map]`, `sigil waive` & `sigil ratchet --from-map`** *(3B U5–U8: `src/{waive,init,derive}.rs`, `map::ratchet_from_map`)*: Scaffold `.sigil/config.json` (no `.gitattributes` / `merge-driver`), add `waive`, and complete remaining local CLI ergonomics.
 
 ### Phase 3 Acceptance Gate
-- [ ] End-to-end Git integration tests pass for `--git-diff`, `--blast`, config/contract anti-tampering under `--gate --base`, `init`, and `waive`.
+- [x] End-to-end Git integration tests pass for `--git-diff`, `--blast`, config/contract anti-tampering under `--gate --base`, `init`, and `waive`.
 - [x] `tests/diagnostics.rs` proves 20/20 v0.1 diagnostics (`catch_swallow` and `MergeDriverMissing` gone); `cargo test && cargo clippy --workspace --all-targets -- -D warnings` exits 0.
 
 ---
@@ -145,6 +145,12 @@
 
 ## Session Log
 
+- **2026-12-10 — Phase 3B Implemented (`U1–U9`) on branch `feat/sigil-core-frontend`:**
+  - Landed in unit commits `U1`–`U8` (`670fe89` `brief --blast` through `c48429b` `ratchet --from-map`) plus this documentation commit: `GitDiff.ranges` (U1), `Imp.binds` captured by the TS, Rust and Python extractors (U2), `src/blast.rs` (U3), `brief --blast` (U4), `src/waive.rs` (U5, with `upsert` moved to `store.rs`), `src/init.rs` (U6), `src/derive.rs` plus the resolvers' `source_roots` for `init --from-map` (U7), `map::ratchet_from_map` and the shared `current_debt` freeze core (U8). New test files: `git_diff_ranges`, `import_binds`, `blast`, `brief_blast`, `waive`, `init_cli`, `init_from_map`, `ratchet_from_map`.
+  - Evidence: `cargo test --workspace` → **773 passed, 0 failed, 1 ignored**; `cargo clippy --workspace --all-targets -- -D warnings` and `cargo fmt --all` clean; `tests/diagnostics.rs` unchanged (20 gated codes, no new code, no new `answers/` challenge family). A manual Day-1 run (`init --from-map`, `ratchet --from-map`, `check`) gave 0 errors, 0 warnings, 0 info.
+  - Pre-3B expectations touched: only the forced `Imp` struct-literal edits. Extractor sources changed, so every `ast.json` rebuilds once (KD9).
+  - Decisions inside the plan's latitude: `waive` prints `--gate --base` in its next step; Rust single-component ratchet and `--from-map` share `current_debt`; a TS namespace import with empty `binds` is skipped in the blast closure; a nested-scope cycle is a `DependencyCycle` `Warn` only.
+  - Not done: Phase 4. Nothing was written under `../sigil`.
 - **2026-12-10 — Phase 3A hardening follow-up (closed review findings #1 & #3 + Red Box unrun test):**
   - Closed both open adversarial review findings from run `20261210-152536-9205363b` with zero new diagnostic codes and zero new `answers/` families:
     - **#1 (deleted/renamed component):** `Base::read_labeled` (`src/base.rs`) now also lists `.sigil/ir/*.jsonl` from the base (directory or `git ls-tree <id>:./.sigil/ir`), and `weaken::compute` populates `removed_comps` for any base component with ≥1 base erosion fact (or a config-only component removed from both design and config) absent from `now.comps`; `kernel::check` emits unwaivable `FactsHollowed` at `<Comp>:removed` (`Warn` locally, `Err` under `--gate`, cleared by advancing `--base` with no orphan `answers/` row), and `brief` Red Box counts `components removed`.
