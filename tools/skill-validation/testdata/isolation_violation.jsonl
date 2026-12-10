@@ -1,0 +1,2 @@
+{"type":"system","subtype":"init","model":"claude-sonnet-5-5-medium","tools":["Read","Bash"],"skills":["sigil:author"],"plugins":["sigil-plugin"],"mcp_servers":[{"name":"external-mcp"}]}
+{"type":"result","subtype":"success","result":"Done."}
