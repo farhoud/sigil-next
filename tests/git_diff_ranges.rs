@@ -133,3 +133,13 @@ fn the_three_a_rejection_cases_still_exit_2_and_write_nothing() {
     assert_eq!(ws.read(".sigil/config.json"), before);
     assert!(!ws.root.join(".sigil/cache/ast.json").exists(), "an argument error writes no cache");
 }
+
+#[test]
+fn ranges_parse_whatever_prefix_config_the_user_has() {
+    for key in ["diff.noprefix", "diff.mnemonicPrefix"] {
+        let ws = repo(&format!("prefix-{}", key.trim_start_matches("diff.")), &[("a.ts", &numbered("a", 5))]);
+        ws.git(&["config", key, "true"]);
+        ws.write("a.ts", "a1\nCHG\na3\na4\na5\n");
+        assert_eq!(spans(&diff(&ws.root), "a.ts"), [Hunk::Span(2, 2)], "{key} must not hide the hunks");
+    }
+}

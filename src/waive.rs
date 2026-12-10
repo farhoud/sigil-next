@@ -5,7 +5,7 @@
 use crate::extract::LoadOpts;
 use crate::kernel::{symbols, World};
 use crate::lock;
-use crate::store::{binding_shape, read_jsonl, upsert, Binding, Store};
+use crate::store::{binding_shape, read_jsonl_lines, upsert, Binding, Store};
 use sigil_core::language::workspace::CONFIG_PATH;
 use std::path::Path;
 use std::time::Duration;
@@ -46,7 +46,12 @@ pub fn waive(root: &Path, comp: &str, sym: &str, group: &str, wait: Duration, op
     }
     let row = Binding::Waives { comp: comp.into(), sym: sym.into(), group: group.into() };
     let path = Store::new(root).path("bindings", comp);
-    for r in read_jsonl::<Binding>(&path) {
+    let (rows, bad) = read_jsonl_lines::<Binding>(&path);
+    if !bad.is_empty() {
+        let lines: Vec<String> = bad.iter().map(|b| b.0.to_string()).collect();
+        return Err(format!("{} has unparseable row(s) at line {}: fix them before waiving, a write would drop them", path.display(), lines.join(", ")));
+    }
+    for (_, r) in rows {
         match r {
             r if r == row => return Ok(Waived { row, added: false }),
             Binding::Waives { sym: s, group: g, .. } if s == sym => return Err(format!("`{sym}` is already waived under group `{g}`; one waiver per symbol")),

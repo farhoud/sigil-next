@@ -260,8 +260,17 @@ impl Cx<'_> {
                 "line_comment" | "block_comment" => {}
                 _ => {
                     let a = read_attrs(&attrs, self.src);
+                    let (first_attr, before) = (attrs.first().map(|n| n.start_position().row + 1), self.ff.defs.len());
                     attrs.clear();
                     self.item(item, &a, chain, in_cfg_test);
+                    // The attributes are siblings of the item, so its def starts at its first attribute line: a change to
+                    // `#[derive(..)]` is a change to the def it decorates.
+                    if let Some(line) = first_attr {
+                        let item_line = item.start_position().row + 1;
+                        for d in self.ff.defs[before..].iter_mut().filter(|d| d.start == item_line) {
+                            d.start = line;
+                        }
+                    }
                 }
             }
         }

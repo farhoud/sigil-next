@@ -154,8 +154,24 @@ impl GitDiff {
         deleted.retain(|d| touched.binary_search(d).is_err());
         deleted.sort();
         deleted.dedup();
-        let hunks =
-            run(root, &["-c", "core.quotePath=false", "diff", "-U0", "--no-renames", "--no-color", "--no-ext-diff", "--relative", &base_rev, "--"], range)?;
+        let hunks = run(
+            root,
+            &[
+                "-c",
+                "core.quotePath=false",
+                "diff",
+                "-U0",
+                "--no-renames",
+                "--no-color",
+                "--no-ext-diff",
+                "--src-prefix=a/",
+                "--dst-prefix=b/",
+                "--relative",
+                &base_rev,
+                "--",
+            ],
+            range,
+        )?;
         let mut ranges = parse_ranges(&String::from_utf8_lossy(&hunks));
         ranges.retain(|p, _| touched.binary_search(p).is_ok());
         ranges.extend(untracked.into_iter().map(|p| (p, LineSet::All)));

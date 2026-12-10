@@ -201,3 +201,23 @@ fn ae15_blast_never_changes_an_exit_code_and_check_ignores_the_flag() {
     let (code, _, err) = bad.run(&["brief", "--git-diff", "nope", "--blast"]);
     assert_eq!(code, 2, "{err}");
 }
+
+#[test]
+fn ae12_a_rust_attribute_line_changes_the_def_it_decorates_even_beside_another_changed_def() {
+    let ws = files_ws(
+        "bb-attr",
+        &[
+            ("Cargo.toml", "[package]\nname = \"app\"\nversion = \"0.1.0\"\n"),
+            ("src/lib.rs", "mod b;\n#[derive(Clone)]\npub struct A;\npub fn f() {\n    1;\n}\n"),
+            ("src/b.rs", "use crate::A;\npub fn useit(_a: &A) {}\n"),
+        ],
+    );
+    ws.commit("base");
+    ws.git(&["branch", "-M", "main"]);
+    ws.replace("src/lib.rs", "Clone)", "Clone, Debug)");
+    ws.replace("src/lib.rs", "    1;", "    2;");
+    let out = brief(&ws, &["--git-diff", "main", "--blast"]);
+    let sec = blast_lines(&out);
+    assert!(sec.iter().any(|l| l.starts_with("- src/lib.rs::A:")), "the derive change roots A: {out}");
+    assert!(sec.iter().any(|l| l.starts_with("- src/lib.rs::f:")), "{out}");
+}

@@ -184,3 +184,16 @@ fn waive_goes_through_the_one_shared_row_upsert() {
         assert!(!src(p).contains("fn upsert"), "{p} defines no upsert of its own");
     }
 }
+
+#[test]
+fn a_bindings_file_with_an_unparseable_row_is_refused_and_left_byte_identical() {
+    let ws = ws("lossy");
+    let path = ws.root.join(".sigil/bindings");
+    std::fs::create_dir_all(&path).unwrap();
+    let text = "<<<<<<< HEAD\n{\"kind\":\"FutureKind\",\"comp\":\"Rooms\"}\n";
+    std::fs::write(path.join("Rooms.jsonl"), text).unwrap();
+    let (code, out, err) = waive(&ws, "Rooms", LEGACY, "LegacyFallback");
+    assert_eq!(code, 2, "{out}{err}");
+    assert!(err.contains("unparseable") && err.contains("line 1, 2"), "{err}");
+    assert_eq!(bindings(&ws).unwrap(), text.as_bytes(), "a write would have dropped those rows");
+}
