@@ -229,15 +229,24 @@ fn tgt(t: &Target) -> String {
     }
 }
 
-/// A base `Rule` (by id) or `Forbids` (by subject and target) with no counterpart in the current set. Rewording a rule keeps
-/// its id, so it is not a loss; swapping one `Depends` for another is not one either.
+/// A base `Rule` (by id), `Forbids` (by subject and target), `ClosedDeps` (by subject), `OnlyImporter` (by protected `of`) or
+/// `Acyclic` (by member set, kept when a current `Acyclic` covers it) with no counterpart in the current set. Rewording a rule
+/// keeps its id, so it is not a loss; swapping one `Depends` for another is not one either. Without these identities, dropping
+/// a restriction while adding any unrelated fact keeps the fact count equal and nothing fires.
 fn identity_losses(old: &FactSet, cur: &FactSet) -> Vec<String> {
     let rules: BTreeSet<&str> = cur.values().filter_map(|f| if let Fact::Rule { id, .. } = f { Some(id.as_str()) } else { None }).collect();
     let forbids: BTreeSet<(&str, &Target)> =
         cur.values().filter_map(|f| if let Fact::Forbids { subject, target, .. } = f { Some((subject.as_str(), target)) } else { None }).collect();
+    let closed: BTreeSet<&str> = cur.values().filter_map(|f| if let Fact::ClosedDeps { subject, .. } = f { Some(subject.as_str()) } else { None }).collect();
+    let only: BTreeSet<&Prot> = cur.values().filter_map(|f| if let Fact::OnlyImporter { of, .. } = f { Some(of) } else { None }).collect();
+    let acyclic: Vec<BTreeSet<&str>> =
+        cur.values().filter_map(|f| if let Fact::Acyclic { over, .. } = f { Some(over.iter().map(String::as_str).collect()) } else { None }).collect();
     let mut v: Vec<String> = vec![];
     for f in old.values() {
         match f {
+            Fact::ClosedDeps { subject, .. } if !closed.contains(subject.as_str()) => v.push(format!("closed_deps {subject}")),
+            Fact::OnlyImporter { of, .. } if !only.contains(of) => v.push(format!("only_importer {}", of_name(of))),
+            Fact::Acyclic { over, .. } if !acyclic.iter().any(|c| over.iter().all(|m| c.contains(m.as_str()))) => v.push(format!("acyclic {}", over.join(","))),
             Fact::Rule { id, .. } if !rules.contains(id.as_str()) => v.push(format!("rule {id}")),
             Fact::Forbids { subject, target, .. } if !forbids.contains(&(subject.as_str(), target)) => v.push(format!("forbids {subject}→{}", tgt(target))),
             _ => {}
@@ -576,6 +585,29 @@ mod tests {
         // a count drop alone fires
         let w = rooms(&run(&cur(&[dep("A"), rule("r", "x")], plain()), &b));
         assert_eq!(w.dropped.map(|d| (d.old, d.cur)), Some((3, 2)));
+    }
+
+    #[test]
+    fn dropping_a_closed_deps_only_importer_or_acyclic_hides_behind_no_added_fact() {
+        let closed = Fact::ClosedDeps { subject: "Rooms".into(), declared_in: "Rooms".into() };
+        let only = |allowed: &[&str]| Fact::OnlyImporter {
+            of: Prot::Comp("Rooms".into()),
+            allowed: allowed.iter().map(|s| s.to_string()).collect(),
+            declared_in: "Rooms".into(),
+        };
+        let acyclic = |over: &[&str]| Fact::Acyclic { over: over.iter().map(|s| s.to_string()).collect(), declared_in: "Rooms".into() };
+        let b = base_of(&[closed.clone(), only(&["A"]), acyclic(&["A", "B"]), dep("A")], None);
+        // each restriction deleted and an unrelated Depends added: the count stays equal, the identity is lost
+        let w = rooms(&run(&cur(&[only(&["A"]), acyclic(&["A", "B"]), dep("A"), dep("C")], plain()), &b));
+        assert_eq!(w.dropped.unwrap().identity, ["closed_deps Rooms"]);
+        let w = rooms(&run(&cur(&[closed.clone(), acyclic(&["A", "B"]), dep("A"), dep("C")], plain()), &b));
+        assert_eq!(w.dropped.unwrap().identity, ["only_importer Rooms"]);
+        let w = rooms(&run(&cur(&[closed.clone(), only(&["A"]), dep("A"), dep("C")], plain()), &b));
+        assert_eq!(w.dropped.unwrap().identity, ["acyclic A,B"]);
+        // an Acyclic that shrank loses coverage; one that grew keeps it
+        let w = rooms(&run(&cur(&[closed.clone(), only(&["A"]), acyclic(&["A"]), dep("A"), dep("C")], plain()), &b));
+        assert_eq!(w.dropped.unwrap().identity, ["acyclic A,B"]);
+        assert!(run(&cur(&[closed.clone(), only(&["A"]), acyclic(&["A", "B", "C"]), dep("A")], plain()), &b).comps.is_empty());
     }
 
     #[test]

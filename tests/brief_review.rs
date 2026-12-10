@@ -219,3 +219,23 @@ fn four_open_items_show_in_full_and_answered_ones_share_a_three_line_cap() {
     let lines = sign_off(&brief(&ws, &["--base", &dir, "--component", "C1"]));
     assert_eq!(lines.len(), 1, "{lines:?}");
 }
+
+#[test]
+fn the_red_box_counts_a_narrowed_exports_surface_and_a_stamped_answer_and_names_them() {
+    let ws = rooms_base("counters");
+    let dir = dir_copy(&ws, "counters");
+    rooms_comp_cfg(&ws, "Rooms", &|c| c["exports"] = json!("boundary"));
+    let line = brief(&ws, &["--base", &dir]);
+    let line = red_box(&line)[0].to_string();
+    assert!(line.contains("config exports narrowed 1"), "{line}");
+
+    let ws = rooms_base("stamped");
+    rooms_set_facts(&ws, "Rooms", vec![rooms_rule("Rooms"), rooms_allows("Rooms", "Booking")]);
+    let dir = dir_copy(&ws, "stamped");
+    rooms_set_facts(&ws, "Rooms", vec![rooms_rule("Rooms")]);
+    let text = "this was reviewed carefully and the change is perfectly harmless in every way";
+    sigil::brief::record_answer_with_base(&ws.root, "Rooms", "erosion:Rooms", "DEFENDED", text, tty(), Some(&dir)).unwrap();
+    let out = brief(&ws, &["--base", &dir]);
+    let line = red_box(&out)[0].to_string();
+    assert!(line.contains("STAMPED answers 1"), "an answer citing nothing it dropped is counted: {line}");
+}
