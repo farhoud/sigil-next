@@ -25,7 +25,10 @@ fn populate(root: &Path) {
         std::fs::write(p, t).unwrap();
     };
     w("rooms.sigil", DESIGN);
-    w(".sigil/config.json", r#"{"sigilVersion":"0.9.0","workspace":{"name":"w"},"files":{"include":["**/*.sigil"],"exclude":["skip/**"]},"tools":{"sigil":{"components":{"Rooms":{"scope":["src/rooms/**"],"strict":true}}}}}"#);
+    w(
+        ".sigil/config.json",
+        r#"{"sigilVersion":"0.9.0","workspace":{"name":"w"},"files":{"include":["**/*.sigil"],"exclude":["skip/**"]},"tools":{"sigil":{"components":{"Rooms":{"scope":["src/rooms/**"],"strict":true}}}}}"#,
+    );
     w(".sigil/ir/Rooms.jsonl", &(ir_row("constraints:~:aaaaaaaa", "Booking") + "\nnot json at all\n"));
     w(".sigil/bindings/Rooms.jsonl", &(json!({"kind": "Waives", "comp": "Rooms", "sym": "src/rooms/x.ts::f", "group": "g"}).to_string() + "\n"));
     w(".sigil/ratchet.lock", r#"{"Rooms":{"scope":["src/rooms/**"],"exports":["a"],"imports":["b"]}}"#);

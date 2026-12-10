@@ -8,7 +8,7 @@ use crate::evidence;
 use crate::extract::{load_code_with, CacheStats, FileFacts, Imp, LoadOpts};
 use crate::resolve::{Resolution, Resolved, Tail};
 use crate::store::{self, Ambiguity, Answer, Binding, Fact, IrRow, Proof, Prot, RatchetEntry, RowError, StateErr, Store, Target};
-use crate::{sha_hex, Diag, Sev};
+use crate::{sha_hex, weaken, Diag, Sev};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 
@@ -144,8 +144,10 @@ pub struct Report {
     pub diags: Vec<Diag>,
     /// `Comp:rule` → Open | Proven | Refuted | Conflict | Unrun
     pub rules: BTreeMap<String, &'static str>,
-    /// Every challenge from the one producer (`challenge::produce_with`), open or answered; filled in both `check` modes.
+    /// Every erosion challenge (`challenge::from_weakening`), open or answered; filled in both `check` modes.
     pub challenges: Vec<Challenge>,
+    /// What the working tree weakened against `--base` (empty without one); the one source of the gate, the Red Box and `answer`.
+    pub weakening: weaken::Weakening,
     /// Sorted `(file, specifier)` of configured-local imports that resolve to no file, over files owned by a managed
     /// component. Filled in full mode only (code facts are not observed in `--design-only`); never an error (KD5).
     pub unresolved_local: Vec<(String, String)>,
@@ -498,16 +500,47 @@ pub fn check_with_base(w: &World, o: &Opts, base: Option<&Base>) -> Result<Repor
         }
     }
 
-    // ---- Erosion: a component below its base fact count, cleared only by a TTY answer to `erosion:<Comp>`.
-    r.challenges = challenge::produce_with(w, base_rows, &blocked);
-    for c in &r.challenges {
-        if !challenge::cleared(w, c, o.gate) {
-            let (old, cur) = (crate::weaken::base_facts(base_rows, &c.comp).len(), crate::weaken::current_facts(w, &c.comp).len());
+    // ---- Weakening vs base. A component's facts, config entry or waives that weakened are one `erosion:<Comp>` sign-off,
+    // cleared only by a TTY answer. `ratchet.lock` growth and narrowed global file selection are cleared by no answer.
+    let sev = if o.gate { Sev::Err } else { Sev::Warn };
+    if let Some(b) = base {
+        r.weakening = weaken::compute(&weaken::Now::of(w), b, &blocked);
+        r.challenges = challenge::from_weakening(w, &r.weakening);
+        for c in r.challenges.iter().filter(|c| !challenge::cleared(w, c, o.gate)) {
             let msg = format!(
-                "component `{}` holds {cur} relational/rule facts against {old} in base; answer `{}` with `sigil answer {} {} --kind DEFENDED --text <why>`",
-                c.comp, c.id, c.comp, c.id
+                "component `{}` weakened vs base: {}. Answer `sigil answer {} {} --kind DEFENDED --text <why>`, naming the affected identifiers.",
+                c.comp, c.kinds, c.comp, c.id
             );
-            r.diags.push(Diag::new("FactsHollowed", if o.gate { Sev::Err } else { Sev::Warn }, format!("{}:erosion", c.comp), msg));
+            r.diags.push(Diag::new("FactsHollowed", sev, format!("{}:erosion", c.comp), msg));
+        }
+        for (comp, g) in &r.weakening.ratchet {
+            let names = |v: &[String]| {
+                let shown: Vec<&str> = v.iter().take(5).map(String::as_str).collect();
+                format!("{}{}", shown.join(", "), if v.len() > 5 { ", …" } else { "" })
+            };
+            let mut parts = vec![];
+            if !g.exports.is_empty() {
+                parts.push(format!("exports +{}: {}", g.exports.len(), names(&g.exports)));
+            }
+            if !g.imports.is_empty() {
+                parts.push(format!("imports +{}: {}", g.imports.len(), names(&g.imports)));
+            }
+            let msg = format!(
+                "ratchet.lock entry for `{comp}` grew vs base ({}). No answer clears this; commit the change and move --base past it.",
+                parts.join("; ")
+            );
+            r.diags.push(Diag::new("FactsHollowed", sev, format!("{comp}:ratchet"), msg));
+        }
+        if let Some(f) = &r.weakening.files {
+            let mut parts = vec![];
+            if !f.exclude_added.is_empty() {
+                parts.push(format!("files.exclude gained [{}]", f.exclude_added.join(", ")));
+            }
+            if !f.include_lost.is_empty() {
+                parts.push(format!("files.include lost [{}]", f.include_lost.join(", ")));
+            }
+            let msg = format!("{} vs base. No answer clears this; commit the change and move --base past it.", parts.join("; "));
+            r.diags.push(Diag::new("FactsHollowed", sev, "config:files", msg));
         }
     }
 

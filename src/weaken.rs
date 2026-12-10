@@ -222,7 +222,8 @@ fn tgt(t: &Target) -> String {
 /// its id, so it is not a loss; swapping one `Depends` for another is not one either.
 fn identity_losses(old: &FactSet, cur: &FactSet) -> Vec<String> {
     let rules: BTreeSet<&str> = cur.values().filter_map(|f| if let Fact::Rule { id, .. } = f { Some(id.as_str()) } else { None }).collect();
-    let forbids: BTreeSet<(&str, &Target)> = cur.values().filter_map(|f| if let Fact::Forbids { subject, target, .. } = f { Some((subject.as_str(), target)) } else { None }).collect();
+    let forbids: BTreeSet<(&str, &Target)> =
+        cur.values().filter_map(|f| if let Fact::Forbids { subject, target, .. } = f { Some((subject.as_str(), target)) } else { None }).collect();
     let mut v: Vec<String> = vec![];
     for f in old.values() {
         match f {
@@ -245,7 +246,8 @@ fn of_name(of: &Prot) -> String {
 
 /// `Allows` targets, `OnlyImporter` allowed components and `Kernel` declarations that the base did not hold.
 fn widened(old: &FactSet, cur: &FactSet, w: &mut CompWeakening) {
-    let old_allows: BTreeSet<(&str, &Target)> = old.values().filter_map(|f| if let Fact::Allows { subject, target, .. } = f { Some((subject.as_str(), target)) } else { None }).collect();
+    let old_allows: BTreeSet<(&str, &Target)> =
+        old.values().filter_map(|f| if let Fact::Allows { subject, target, .. } = f { Some((subject.as_str(), target)) } else { None }).collect();
     let old_kernel: BTreeSet<&str> = old.values().filter_map(|f| if let Fact::Kernel { comp, .. } = f { Some(comp.as_str()) } else { None }).collect();
     let mut old_only: BTreeMap<&Prot, BTreeSet<&str>> = BTreeMap::new();
     for f in old.values() {
@@ -392,7 +394,10 @@ mod tests {
     }
     fn base_of(facts: &[Fact], cfg: Option<Config>) -> Base {
         let mut rows = BaseRows::new();
-        rows.insert(("Rooms".into(), "constraints:~:aaaaaaaa".into()), IrRow { key: "constraints:~:aaaaaaaa".into(), sha: "0".repeat(16), facts: facts.to_vec(), unformalized: None });
+        rows.insert(
+            ("Rooms".into(), "constraints:~:aaaaaaaa".into()),
+            IrRow { key: "constraints:~:aaaaaaaa".into(), sha: "0".repeat(16), facts: facts.to_vec(), unformalized: None },
+        );
         Base { spec: BaseSpec::Dir("".into()), label: "b".into(), root: "".into(), rows, bindings: vec![], ratchet: BTreeMap::new(), config: cfg }
     }
     struct Cur {
@@ -439,7 +444,10 @@ mod tests {
         assert_eq!(rooms(&run(&cur(&[only(tag(), &["Booking"]), kernel("Calendar")], plain()), &b)).widened, ["Kernel Calendar"]);
         assert_eq!(rooms(&run(&cur(&[only(tag(), &["Booking", "Calendar"])], plain()), &b)).widened, ["OnlyImporter[Rooms.t] +Calendar"]);
         assert!(run(&cur(&[only(tag(), &[])], plain()), &b).comps.is_empty() || rooms(&run(&cur(&[only(tag(), &[])], plain()), &b)).widened.is_empty());
-        assert!(rooms(&run(&cur(&[only(tag(), &["Booking"]), only(Prot::Comp("Rooms".into()), &["Calendar"])], plain()), &b)).widened.is_empty(), "a new `of` is not widening");
+        assert!(
+            rooms(&run(&cur(&[only(tag(), &["Booking"]), only(Prot::Comp("Rooms".into()), &["Calendar"])], plain()), &b)).widened.is_empty(),
+            "a new `of` is not widening"
+        );
     }
 
     #[test]
@@ -462,7 +470,9 @@ mod tests {
 
     #[test]
     fn exports_exclude_scope_and_entry_follow_their_directions() {
-        let c = |boundary, scope: &[&str], exclude: &[&str], entry: &[&str]| config(&[("Rooms", cfg(Strict::On, boundary, scope, exclude, entry))], &["**/*.sigil"], &[]);
+        let c = |boundary, scope: &[&str], exclude: &[&str], entry: &[&str]| {
+            config(&[("Rooms", cfg(Strict::On, boundary, scope, exclude, entry))], &["**/*.sigil"], &[])
+        };
         let f = [dep("X")];
         let keys = |from: Config, to: Config| rooms(&run(&cur(&f, to), &base_of(&f, Some(from)))).config.iter().map(|c| c.key).collect::<Vec<_>>();
         assert_eq!(keys(c(false, &["a"], &[], &[]), c(true, &["a"], &[], &[])), ["exports"]);
@@ -472,7 +482,10 @@ mod tests {
         assert_eq!(keys(c(false, &["a", "b"], &[], &[]), c(false, &["a"], &[], &[])), ["scope"]);
         assert!(keys(c(false, &["a"], &[], &[]), c(false, &["a", "b"], &[], &[])).is_empty());
         assert_eq!(keys(c(true, &["a"], &[], &["e1", "e2"]), c(true, &["a"], &[], &["e1"])), ["entry"]);
-        assert!(keys(c(false, &["a"], &[], &["e1", "e2"]), c(false, &["a"], &[], &["e1"])).is_empty(), "entry only counts when exports is boundary on both sides");
+        assert!(
+            keys(c(false, &["a"], &[], &["e1", "e2"]), c(false, &["a"], &[], &["e1"])).is_empty(),
+            "entry only counts when exports is boundary on both sides"
+        );
         assert!(keys(c(true, &["a"], &[], &["e1"]), c(true, &["a"], &[], &["e1", "e2"])).is_empty());
     }
 
@@ -563,7 +576,8 @@ mod tests {
     fn a_component_absent_from_the_base_ir_or_in_skip_is_not_checked() {
         let b = base_of(&[dep("A")], None);
         let (ratchet, cfg) = (BTreeMap::new(), plain());
-        let now = |comps: &[&str]| Now { comps: comps.iter().map(|s| s.to_string()).collect(), facts: BTreeMap::new(), bindings: &[], ratchet: &ratchet, cfg: &cfg };
+        let now =
+            |comps: &[&str]| Now { comps: comps.iter().map(|s| s.to_string()).collect(), facts: BTreeMap::new(), bindings: &[], ratchet: &ratchet, cfg: &cfg };
         assert_eq!(compute(&now(&["Rooms"]), &b, &BTreeSet::new()).comps.len(), 1, "its fact count fell to 0");
         assert!(compute(&now(&["Other"]), &b, &BTreeSet::new()).comps.is_empty(), "no base IR row");
         let skip: BTreeSet<String> = ["Rooms".to_string()].into();

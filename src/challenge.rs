@@ -1,14 +1,10 @@
-//! The one challenge producer. `check` turns open challenges into diagnostics, `brief` lists them and
-//! `record_answer` resolves an id through the same list, so the three can never disagree.
+//! The erosion challenge. `check` turns open challenges into diagnostics and `brief` lists them; both are built from the
+//! one [`Weakening`], so the two can never disagree.
 //!
-//! A challenge is keyed by `(comp, id)`. Its `code_fp` is the fingerprint an answer must carry to count, so any
-//! change to the challenged code or fact set reopens it.
-//! Erosion (`erosion:<Comp>`) is a [`ChallengeKind`] with no `file`: it opens when a component's own validated
-//! live facts (all but `Exposes` and `Claim`) number fewer than its rows in `--base`, and its `code_fp` is the
-//! fingerprint of that current fact set.
-use crate::base::BaseRows;
-use crate::kernel::{live_rows, stamped, World};
-use crate::weaken::{base_facts, current_facts_by_comp, dropped_idents, FactSet};
+//! An erosion challenge (`erosion:<Comp>`) is keyed by `(comp, id)`. Its `code_fp` is the fingerprint an answer must carry
+//! to count: it covers the component's facts, its config entry and its `Waives`, so any further change reopens it.
+use crate::kernel::{stamped, World};
+use crate::weaken::Weakening;
 use std::collections::BTreeSet;
 
 /// An erosion answer (and the `STAMPED` check) needs at least this many characters.
@@ -30,6 +26,8 @@ pub struct Challenge {
     pub code_fp: String,
     /// Identifiers an answer may cite (the anti-`STAMPED` check).
     pub idents: BTreeSet<String>,
+    /// The kinds that fired, as `weaken::CompWeakening::describe` renders them.
+    pub kinds: String,
     /// `brief` lists a blocking challenge uncapped.
     pub blocking: bool,
     pub file: Option<String>,
@@ -43,38 +41,22 @@ impl Challenge {
     }
 }
 
-/// `code_fp` of an erosion challenge: first 8 hex of the hash of the sorted serialized facts.
-pub fn fact_fp(set: &FactSet) -> String {
-    let all: Vec<&str> = set.keys().map(String::as_str).collect();
-    crate::sha_hex(&[&all.join("\n")])[..8].to_string()
-}
-
-/// Every challenge of the workspace. `base` feeds the erosion challenges; components in `skip` (ingest errors that
-/// already block) raise none.
-pub fn produce_with(w: &World, base: &BaseRows, skip: &BTreeSet<String>) -> Vec<Challenge> {
-    let live = live_rows(w);
-    let mut v = vec![];
-    // With no base rows every component's old count is 0, so erosion can never open.
-    if base.is_empty() {
-        return v;
-    }
-    let now = current_facts_by_comp(&live);
-    for c in w.design.comps().filter(|c| !skip.contains(&c.name)) {
-        let (old, cur) = (base_facts(base, &c.name), now.get(c.name.as_str()).cloned().unwrap_or_default());
-        if cur.len() < old.len() {
-            v.push(Challenge {
-                id: format!("erosion:{}", c.name),
-                comp: c.name.clone(),
-                kind: ChallengeKind::Erosion,
-                code_fp: fact_fp(&cur),
-                idents: dropped_idents(&old, &cur),
-                blocking: true,
-                file: None,
-                line: 0,
-            });
-        }
-    }
-    v
+/// The erosion challenge of every component with a non-empty weakening set, with the fingerprint of its current state.
+pub fn from_weakening(w: &World, wk: &Weakening) -> Vec<Challenge> {
+    wk.comps
+        .iter()
+        .map(|(comp, c)| Challenge {
+            id: format!("erosion:{comp}"),
+            comp: comp.clone(),
+            kind: ChallengeKind::Erosion,
+            code_fp: crate::weaken::code_fp_of(w, comp),
+            idents: c.idents.clone(),
+            kinds: c.describe(),
+            blocking: true,
+            file: None,
+            line: 0,
+        })
+        .collect()
 }
 
 /// Whether the stored answers clear `c`: an erosion only by a TTY-origin `DEFENDED` or `ACCEPTED-RISK`. Under `gate`, a

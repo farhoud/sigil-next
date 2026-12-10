@@ -1,6 +1,6 @@
 //! `sigil brief` (Risk-First, zero composite scores) and `sigil answer` (TTY-gated human ownership ledger).
-use crate::challenge::{self, Challenge};
 use crate::base::Base;
+use crate::challenge::{self, Challenge};
 use crate::kernel::{check_with_base, rule_fp, stamped, Opts, World};
 use crate::store::{read_jsonl, write_jsonl, Answer, Binding, Fact, Store};
 use std::collections::{BTreeMap, BTreeSet};
@@ -27,11 +27,7 @@ fn red_box(w: &World, base: &Base, rep: &crate::kernel::Report) -> Option<String
     let waives = w.bindings.iter().filter(|x| matches!(x, Binding::Waives { .. })).count().saturating_sub(old_waives);
     let rat = |m: &BTreeMap<String, crate::store::RatchetEntry>| m.values().map(|e| e.exports.len() + e.imports.len()).sum::<usize>();
     let growth = rat(&w.ratchet).saturating_sub(rat(&base.ratchet));
-    let stamp = w
-        .answers
-        .iter()
-        .filter(|a| rep.challenges.iter().find(|c| c.id == a.challenge).is_some_and(|c| stamped(&a.answer, &c.idents)))
-        .count();
+    let stamp = w.answers.iter().filter(|a| rep.challenges.iter().find(|c| c.id == a.challenge).is_some_and(|c| stamped(&a.answer, &c.idents))).count();
     let unrun = rep.status_count("Unrun");
     let items = [
         ("Rules/Forbids dropped", dropped),
@@ -233,17 +229,20 @@ pub fn record_answer_with(
         }
         if text.trim().chars().count() < challenge::MIN_ANSWER_CHARS {
             return Err(format!(
-                "erosion answers need at least {} characters naming the dropped facts and why dropping them is safe (got {})",
+                "erosion answers need at least {} characters naming what was weakened and why that is safe (got {})",
                 challenge::MIN_ANSWER_CHARS,
                 text.trim().chars().count()
             ));
         }
-        let cur = crate::weaken::current_facts(&w, comp);
-        let st = base.as_ref().is_some_and(|b| stamped(text, &crate::weaken::dropped_idents(&crate::weaken::base_facts(&b.rows, comp), &cur)));
+        // `STAMPED` is judged against the identifiers the component's weakening vs base makes citable; without a base it cannot run.
+        let st = base.as_ref().is_some_and(|b| {
+            let wk = crate::weaken::compute(&crate::weaken::Now::of(&w), b, &BTreeSet::new());
+            stamped(text, &wk.comps.get(comp).map(|c| c.idents.clone()).unwrap_or_default())
+        });
         let a = Answer {
             comp: comp.into(),
             challenge: challenge.into(),
-            code_fp: challenge::fact_fp(&cur),
+            code_fp: crate::weaken::code_fp_of(&w, comp),
             kind: kind.into(),
             by: format!("{}{user}", challenge::TTY_PREFIX),
             answer: text.into(),
