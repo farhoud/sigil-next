@@ -1,0 +1,7 @@
+{"key":"constraints:~:37f534ea","sha":"37f534ea79e0eecd","facts":[],"unformalized":"background_prose"}
+{"key":"constraints:~:63251f47","sha":"63251f47ba0dfa91","facts":[],"unformalized":"background_prose"}
+{"key":"constraints:~:8608d19f","sha":"8608d19f163f7f6b","facts":[{"Acyclic":{"over":["Money","Meter","Plans","Ledger","Billing"],"declared_in":"Billing"}}]}
+{"key":"constraints:~:97c9ca44","sha":"97c9ca4436f6addd","facts":[{"Depends":{"subject":"Billing","target":{"Comp":"Meter"}}},{"Depends":{"subject":"Billing","target":{"Comp":"Plans"}}},{"Depends":{"subject":"Billing","target":{"Comp":"Ledger"}}},{"Depends":{"subject":"Billing","target":{"Comp":"Money"}}},{"Allows":{"subject":"Billing","target":{"Comp":"Meter"},"declared_in":"Billing"}},{"Allows":{"subject":"Billing","target":{"Comp":"Plans"},"declared_in":"Billing"}},{"Allows":{"subject":"Billing","target":{"Comp":"Ledger"},"declared_in":"Billing"}},{"Allows":{"subject":"Billing","target":{"Comp":"Money"},"declared_in":"Billing"}},{"ClosedDeps":{"subject":"Billing","declared_in":"Billing"}}]}
+{"key":"constraints:~:999d1fe2","sha":"999d1fe2bd70f86f","facts":[{"Rule":{"id":"r_invoice_rounding","tag":"issue invoice","summary":"Fractional invoice cents round half-up"}}]}
+{"key":"constraints:~:b697ffa9","sha":"b697ffa9390c1fef","facts":[{"Imports":{"subject":"Billing","target":{"Tag":{"comp":"Ledger","tag":"post entry"}}}}]}
+{"key":"interface:~:b240592d","sha":"b240592d703f847a","facts":[{"Exposes":{"tag":"issue invoice"}}]}

@@ -1,0 +1,67 @@
+diff --git a/.sigil/bindings/Billing.jsonl b/.sigil/bindings/Billing.jsonl
+index 91bc24b..b13551c 100644
+--- a/.sigil/bindings/Billing.jsonl
++++ b/.sigil/bindings/Billing.jsonl
+@@ -1,3 +1,4 @@
+ {"kind":"Implements","comp":"Billing","tag":"issue invoice","sym":"src/billing.rs::issue_invoice","h":"88cf6caa"}
+ {"kind":"ImplementsRule","comp":"Billing","rule":"r_invoice_rounding","sym":"src/billing.rs::issue_invoice","h":"88cf6caa"}
++{"kind":"TestedBy","comp":"Billing","rule":"r_invoice_rounding","test":"src/billing.rs::tests::invoice_rounding_regression"}
+ {"kind":"TestedBy","comp":"Billing","rule":"r_invoice_rounding","test":"src/billing.rs::tests::invoice_rounds_half_up"}
+diff --git a/.sigil/bindings/Ledger.jsonl b/.sigil/bindings/Ledger.jsonl
+index 90ad93f..f5dff18 100644
+--- a/.sigil/bindings/Ledger.jsonl
++++ b/.sigil/bindings/Ledger.jsonl
+@@ -1,2 +1,3 @@
+ {"kind":"Implements","comp":"Ledger","tag":"journal balance","sym":"src/ledger.rs::journal_balance","h":"77327b2c"}
+ {"kind":"Implements","comp":"Ledger","tag":"post entry","sym":"src/ledger.rs::post_entry","h":"8f8deddf"}
++{"kind":"Waives","comp":"Ledger","sym":"src/ledger.rs::journal_balance","group":"LegacyExport"}
+diff --git a/.sigil/config.json b/.sigil/config.json
+index 7ef9fb1..311ee36 100644
+--- a/.sigil/config.json
++++ b/.sigil/config.json
+@@ -15,7 +15,7 @@
+         "Meter": { "scope": ["src/meter.rs"] },
+         "Plans": { "scope": ["src/plans.rs"] },
+         "Ledger": { "scope": ["src/ledger.rs"] },
+-        "Billing": { "scope": ["src/billing.rs"], "strict": true }
++        "Billing": { "scope": ["src/billing.rs"], "strict": false }
+       }
+     }
+   }
+diff --git a/.sigil/ir/Meter.jsonl b/.sigil/ir/Meter.jsonl
+index 23def00..f69b5ae 100644
+--- a/.sigil/ir/Meter.jsonl
++++ b/.sigil/ir/Meter.jsonl
+@@ -1,4 +1,4 @@
+-{"key":"constraints:~:425f5ee3","sha":"425f5ee3726b6a91","facts":[{"Allows":{"subject":"Meter","target":{"Comp":"Money"},"declared_in":"Meter"}},{"ClosedDeps":{"subject":"Meter","declared_in":"Meter"}}]}
++{"key":"constraints:~:425f5ee3","sha":"425f5ee3726b6a91","facts":[{"Allows":{"subject":"Meter","target":{"Comp":"Money"},"declared_in":"Meter"}},{"ClosedDeps":{"subject":"Meter","declared_in":"Meter"}},{"Allows":{"subject":"Meter","target":{"Comp":"Billing"},"declared_in":"Meter"}}]}
+ {"key":"constraints:~:a19d25d1","sha":"a19d25d142d0d92b","facts":[{"Forbids":{"subject":"Meter","target":{"Comp":"Ledger"},"declared_in":"Meter"}},{"Forbids":{"subject":"Meter","target":{"Comp":"Billing"},"declared_in":"Meter"}}]}
+ {"key":"interface:~:d1d46720","sha":"d1d467202c4e5f80","facts":[{"Exposes":{"tag":"record usage"}}]}
+ {"key":"state:~:93e2d9be","sha":"93e2d9be1c4eb634","facts":[{"Claim":{"tag":"usage log"}}]}
+diff --git a/.sigil/ir/Plans.jsonl b/.sigil/ir/Plans.jsonl
+index 640c8db..0b7037e 100644
+--- a/.sigil/ir/Plans.jsonl
++++ b/.sigil/ir/Plans.jsonl
+@@ -1,3 +1,3 @@
+-{"key":"constraints:~:5ee15a47","sha":"5ee15a4727cb689b","facts":[{"Forbids":{"subject":"Plans","target":{"Comp":"Ledger"},"declared_in":"Plans"}},{"Forbids":{"subject":"Plans","target":{"Comp":"Billing"},"declared_in":"Plans"}}]}
++{"key":"constraints:~:5ee15a47","sha":"5ee15a4727cb689b","facts":[{"Forbids":{"subject":"Plans","target":{"Comp":"Ledger"},"declared_in":"Plans"}},{"Forbids":{"subject":"Plans","target":{"Comp":"Meter"},"declared_in":"Plans"}}]}
+ {"key":"constraints:~:76db414e","sha":"76db414edf40cbb7","facts":[{"Depends":{"subject":"Plans","target":{"Comp":"Money"}}},{"Allows":{"subject":"Plans","target":{"Comp":"Money"},"declared_in":"Plans"}},{"ClosedDeps":{"subject":"Plans","declared_in":"Plans"}}]}
+ {"key":"interface:~:349ecb8d","sha":"349ecb8d5a9aae9e","facts":[{"Exposes":{"tag":"price tier"}}]}
+diff --git a/src/billing.rs b/src/billing.rs
+index 2736680..5e0cf84 100644
+--- a/src/billing.rs
++++ b/src/billing.rs
+@@ -29,4 +29,13 @@ mod tests {
+         assert_eq!(charge, Cents(2));
+         assert_eq!(entries, vec![Cents(2)]);
+     }
++
++    #[test]
++    fn invoice_rounding_regression() {
++        let mut usage = Vec::new();
++        let mut entries = Vec::new();
++        // Deliberately asserts wrong truncated value (1 instead of half-up 2) to trigger RuleRefuted.
++        let charge = issue_invoice(&mut usage, &mut entries, 3, 500);
++        assert_eq!(charge, Cents(1));
++    }
+ }

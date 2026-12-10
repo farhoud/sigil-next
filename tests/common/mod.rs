@@ -688,3 +688,108 @@ pub fn rooms_set_config(ws: &Ws, f: &dyn Fn(&mut Value)) {
 pub fn rooms_comp_cfg(ws: &Ws, comp: &str, f: &dyn Fn(&mut Value)) {
     rooms_set_config(ws, &|v| f(&mut v["tools"]["sigil"]["components"][comp]));
 }
+
+// ---- meterline held-out fixture golden helpers ----
+
+/// Golden IR facts for every compiled facet of `tests/fixtures/meterline/`.
+/// Returns `None` for the two deliberately non-assertable quality constraints so
+/// `Ws::compile` records them as `unformalized: "background_prose"`.
+pub fn meterline_golden(comp: &str, contract: &str, prose: &str) -> Option<Value> {
+    let p = |s: &str| prose.contains(s);
+    let allows = |s: &str, ts: &[&str], by: &str| -> Vec<Value> {
+        ts.iter().map(|t| json!({"Allows": {"subject": s, "target": {"Comp": t}, "declared_in": by}})).collect()
+    };
+    let closed = |s: &str, by: &str| json!({"ClosedDeps": {"subject": s, "declared_in": by}});
+    let v = match (comp, contract) {
+        ("Money", "state") if p("signed integer cents") => vec![json!({"Claim": {"tag": "cents"}})],
+        ("Money", "constraints") if p("shared kernel") => vec![json!({"Kernel": {"comp": "Money", "declared_in": "Money"}})],
+        ("Money", "interface") if p("*cents*") => vec![json!({"Exposes": {"tag": "cents"}})],
+        ("Money", "interface") if p("*round half up*") => vec![json!({"Exposes": {"tag": "round half up"}})],
+
+        ("Meter", "state") if p("*usage log*") => vec![json!({"Claim": {"tag": "usage log"}})],
+        ("Meter", "constraints") if p("allowed to depend only on Money") => {
+            let mut facts = allows("Meter", &["Money"], "Meter");
+            facts.push(closed("Meter", "Meter"));
+            facts
+        }
+        ("Meter", "constraints") if p("must never depend on Ledger or Billing") => {
+            vec![forbid("Meter", "Ledger", "Meter"), forbid("Meter", "Billing", "Meter")]
+        }
+        ("Meter", "interface") if p("*record usage*") => vec![json!({"Exposes": {"tag": "record usage"}})],
+
+        ("Plans", "constraints") if p("Plans depends on Money") => {
+            let mut facts = vec![dep("Plans", "Money")];
+            facts.extend(allows("Plans", &["Money"], "Plans"));
+            facts.push(closed("Plans", "Plans"));
+            facts
+        }
+        ("Plans", "constraints") if p("must never depend on Ledger or Billing") => {
+            vec![forbid("Plans", "Ledger", "Plans"), forbid("Plans", "Billing", "Plans")]
+        }
+        ("Plans", "interface") if p("*price tier*") => vec![json!({"Exposes": {"tag": "price tier"}})],
+
+        ("Ledger", "state") if p("journal balance") => vec![json!({"Claim": {"tag": "journal balance"}})],
+        ("Ledger", "constraints") if p("Ledger depends on Money") => {
+            let mut facts = vec![dep("Ledger", "Money")];
+            facts.extend(allows("Ledger", &["Money"], "Ledger"));
+            facts.push(closed("Ledger", "Ledger"));
+            facts
+        }
+        ("Ledger", "constraints") if p("Only Billing may import post entry") => vec![json!({
+            "OnlyImporter": {
+                "of": {"Tag": {"comp": "Ledger", "tag": "post entry"}},
+                "allowed": ["Billing"],
+                "declared_in": "Ledger"
+            }
+        })],
+        ("Ledger", "constraints") if p("must never depend on Billing, Plans, or Meter") => {
+            vec![forbid("Ledger", "Billing", "Ledger"), forbid("Ledger", "Plans", "Ledger"), forbid("Ledger", "Meter", "Ledger")]
+        }
+        ("Ledger", "interface") if p("*post entry*") => vec![json!({"Exposes": {"tag": "post entry"}})],
+        ("Ledger", "interface") if p("*journal balance*") => vec![json!({"Exposes": {"tag": "journal balance"}})],
+
+        ("Billing", "constraints") if p("Billing depends on Meter, Plans, Ledger, and Money") => {
+            let mut facts = vec![dep("Billing", "Meter"), dep("Billing", "Plans"), dep("Billing", "Ledger"), dep("Billing", "Money")];
+            facts.extend(allows("Billing", &["Meter", "Plans", "Ledger", "Money"], "Billing"));
+            facts.push(closed("Billing", "Billing"));
+            facts
+        }
+        ("Billing", "constraints") if p("must remain acyclic") => {
+            vec![json!({"Acyclic": {"over": ["Money", "Meter", "Plans", "Ledger", "Billing"], "declared_in": "Billing"}})]
+        }
+        ("Billing", "constraints") if p("Billing imports post entry of Ledger") => {
+            vec![json!({"Imports": {"subject": "Billing", "target": {"Tag": {"comp": "Ledger", "tag": "post entry"}}}})]
+        }
+        ("Billing", "constraints") if p("rounds fractional cents with round half up") => {
+            vec![json!({"Rule": {"id": "r_invoice_rounding", "tag": "issue invoice", "summary": "Fractional invoice cents round half-up"}})]
+        }
+        ("Billing", "interface") if p("*issue invoice*") => vec![json!({"Exposes": {"tag": "issue invoice"}})],
+        _ => return None,
+    };
+    Some(json!(v))
+}
+
+/// Golden bind picker for `tests/fixtures/meterline/`.
+pub fn meterline_bind(_comp: &str, _tag: &str, cands: &[&str]) -> Option<String> {
+    cands.first().map(|s| (*s).to_string())
+}
+
+/// Compile a fresh copy of `tests/fixtures/meterline/` with its golden facts and rule bindings.
+pub fn meterline_compiled(tag: &str) -> (Ws, Stats) {
+    let ws = fixture("meterline", tag);
+    // Remove `gold/` from the temp copy so it matches a clean workspace.
+    let _ = std::fs::remove_dir_all(ws.root.join("gold"));
+    let st = ws.compile(&meterline_golden, &meterline_bind);
+    let r = ws.apply(
+        &json!({
+            "pack_id": "direct",
+            "items": [
+                {"new": "ImplementsRule", "comp": "Billing", "rule": "r_invoice_rounding", "sym": "src/billing.rs::issue_invoice"},
+                {"new": "TestedBy", "comp": "Billing", "rule": "r_invoice_rounding", "test": "src/billing.rs::tests::invoice_rounds_half_up"}
+            ]
+        })
+        .to_string(),
+    );
+    assert_eq!(r["rejected"], json!([]), "meterline rule bindings rejected: {r}");
+    (ws, st)
+}

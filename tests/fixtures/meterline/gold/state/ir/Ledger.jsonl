@@ -1,0 +1,6 @@
+{"key":"constraints:~:9e19ab0a","sha":"9e19ab0a1490a8c5","facts":[{"Depends":{"subject":"Ledger","target":{"Comp":"Money"}}},{"Allows":{"subject":"Ledger","target":{"Comp":"Money"},"declared_in":"Ledger"}},{"ClosedDeps":{"subject":"Ledger","declared_in":"Ledger"}}]}
+{"key":"constraints:~:e42c35cb","sha":"e42c35cb1408e11b","facts":[{"Forbids":{"subject":"Ledger","target":{"Comp":"Billing"},"declared_in":"Ledger"}},{"Forbids":{"subject":"Ledger","target":{"Comp":"Plans"},"declared_in":"Ledger"}},{"Forbids":{"subject":"Ledger","target":{"Comp":"Meter"},"declared_in":"Ledger"}}]}
+{"key":"constraints:~:eaba71b6","sha":"eaba71b62f3b57b9","facts":[{"OnlyImporter":{"of":{"Tag":{"comp":"Ledger","tag":"post entry"}},"allowed":["Billing"],"declared_in":"Ledger"}}]}
+{"key":"interface:~:50c7604a","sha":"50c7604a18a2a97c","facts":[{"Exposes":{"tag":"post entry"}}]}
+{"key":"interface:~:a38b1116","sha":"a38b11167b2799a7","facts":[{"Exposes":{"tag":"journal balance"}}]}
+{"key":"state:~:e572a068","sha":"e572a0683d0ee436","facts":[{"Claim":{"tag":"journal balance"}}]}

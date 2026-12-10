@@ -1,0 +1,4 @@
+{"key":"constraints:~:425f5ee3","sha":"425f5ee3726b6a91","facts":[{"Allows":{"subject":"Meter","target":{"Comp":"Money"},"declared_in":"Meter"}},{"ClosedDeps":{"subject":"Meter","declared_in":"Meter"}}]}
+{"key":"constraints:~:a19d25d1","sha":"a19d25d142d0d92b","facts":[{"Forbids":{"subject":"Meter","target":{"Comp":"Ledger"},"declared_in":"Meter"}},{"Forbids":{"subject":"Meter","target":{"Comp":"Billing"},"declared_in":"Meter"}}]}
+{"key":"interface:~:d1d46720","sha":"d1d467202c4e5f80","facts":[{"Exposes":{"tag":"record usage"}}]}
+{"key":"state:~:93e2d9be","sha":"93e2d9be1c4eb634","facts":[{"Claim":{"tag":"usage log"}}]}

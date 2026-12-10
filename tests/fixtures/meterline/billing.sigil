@@ -1,7 +1,7 @@
-@money.sigil from Money import { cents amount, half-up rounding }
-@meter.sigil from Meter import { usage recording }
-@plans.sigil from Plans import { tier pricing }
-@ledger.sigil from Ledger import { posting entry }
+@money.sigil from Money import { cents, round half up }
+@meter.sigil from Meter import { record usage }
+@plans.sigil from Plans import { price tier }
+@ledger.sigil from Ledger import { post entry }
 
 component Billing {
   goal {
@@ -10,25 +10,25 @@ component Billing {
   }
 
   constraints {
-    Billing depends on Meter, Plans, Ledger, and Money for invoice issuance, is
+    Billing depends on Meter, Plans, Ledger, and Money for issue invoice, is
     allowed to depend only on Meter, Plans, Ledger, and Money, and has closed
     dependencies.
 
     The dependency graph over Money, Meter, Plans, Ledger, and Billing for
-    invoice issuance must remain acyclic.
+    issue invoice must remain acyclic.
 
-    Billing imports the posting entry of Ledger to record every issued charge.
+    Billing imports post entry of Ledger to record every issued charge.
 
-    Every invoice issuance rounds fractional cents with half-up rounding so
-    half-cent remainders round up to the next cent.
+    Every issue invoice rounds fractional cents with round half up so half-cent
+    remainders round up to the next cent.
 
-    Every invoice issuance should be easy for finance teams to audit at month-end.
+    Every issue invoice should be easy for finance teams to audit at month-end.
 
-    Invoice issuance should feel fast and responsive for operators.
+    Every issue invoice should feel fast and responsive for operators.
   }
 
   interface {
-    Billing exposes *invoice issuance* to record usage via usage recording, price
-    it via tier pricing, and post the cents amount through posting entry.
+    Billing exposes *issue invoice* to capture units via record usage, compute
+    cents via price tier, and append charges through post entry.
   }
 }

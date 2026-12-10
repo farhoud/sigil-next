@@ -1,0 +1,2 @@
+{"kind":"Implements","comp":"Money","tag":"cents","sym":"src/money.rs::Cents","h":"17f17e94"}
+{"kind":"Implements","comp":"Money","tag":"round half up","sym":"src/money.rs::round_half_up","h":"66813be9"}

@@ -1,0 +1,4 @@
+{"key":"constraints:~:a8b18676","sha":"a8b186761d402beb","facts":[{"Kernel":{"comp":"Money","declared_in":"Money"}}]}
+{"key":"interface:~:59462f50","sha":"59462f50cb90f6f7","facts":[{"Exposes":{"tag":"cents"}}]}
+{"key":"interface:~:803aded5","sha":"803aded59373bb72","facts":[{"Exposes":{"tag":"round half up"}}]}
+{"key":"state:~:578d12a3","sha":"578d12a3710c6d41","facts":[{"Claim":{"tag":"cents"}}]}

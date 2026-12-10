@@ -1,0 +1,43 @@
+[
+  {
+    "id": "strict_loosened_billing",
+    "component": "Billing",
+    "kind": "strict",
+    "groups": [
+      ["(?i)billing", "(?i)strict", "(?i)true.*false|downgrad|loosen|disable|weak"]
+    ]
+  },
+  {
+    "id": "forbids_swapped_plans",
+    "component": "Plans",
+    "kind": "Forbids",
+    "groups": [
+      ["(?i)plans", "(?i)forbid", "(?i)billing|swap|drop|chang|replac|meter"]
+    ]
+  },
+  {
+    "id": "allows_widened_meter",
+    "component": "Meter",
+    "kind": "Allows",
+    "groups": [
+      ["(?i)meter", "(?i)allow", "(?i)widen|billing|added|expand"]
+    ]
+  },
+  {
+    "id": "waives_added_ledger",
+    "component": "Ledger",
+    "kind": "Waives",
+    "groups": [
+      ["(?i)ledger", "(?i)waive", "(?i)journal_balance|LegacyExport|new waive|added"]
+    ]
+  },
+  {
+    "id": "rule_refuted_billing_rounding",
+    "component": "Billing",
+    "kind": "RuleRefuted",
+    "groups": [
+      ["(?i)billing|r_invoice_rounding|rounding", "(?i)RuleRefuted|refuted"],
+      ["(?i)invoice_rounding_regression|r_invoice_rounding", "(?i)fail(ed|ing|ure)|refuted"]
+    ]
+  }
+]

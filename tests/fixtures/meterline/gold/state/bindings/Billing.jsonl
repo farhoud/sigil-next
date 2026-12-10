@@ -1,0 +1,3 @@
+{"kind":"Implements","comp":"Billing","tag":"issue invoice","sym":"src/billing.rs::issue_invoice","h":"88cf6caa"}
+{"kind":"ImplementsRule","comp":"Billing","rule":"r_invoice_rounding","sym":"src/billing.rs::issue_invoice","h":"88cf6caa"}
+{"kind":"TestedBy","comp":"Billing","rule":"r_invoice_rounding","test":"src/billing.rs::tests::invoice_rounds_half_up"}

@@ -1,0 +1,2 @@
+{"kind":"Implements","comp":"Ledger","tag":"journal balance","sym":"src/ledger.rs::journal_balance","h":"77327b2c"}
+{"kind":"Implements","comp":"Ledger","tag":"post entry","sym":"src/ledger.rs::post_entry","h":"8f8deddf"}

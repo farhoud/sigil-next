@@ -1,4 +1,4 @@
-@money.sigil from Money import { cents amount }
+@money.sigil from Money import { cents }
 
 component Ledger {
   goal {
@@ -6,26 +6,25 @@ component Ledger {
   }
 
   state {
-    Ledger stores an append-only sequence of cents amount entries summarized by
+    Ledger stores an append-only sequence of cents entries summarized by
     journal balance.
   }
 
   constraints {
-    Ledger depends on Money for cents amount and is allowed to depend only on
-    Money, with closed dependencies.
+    Ledger depends on Money for cents and is allowed to depend only on Money, with
+    closed dependencies.
 
-    Only Billing may import the posting entry of Ledger.
+    Only Billing may import post entry of Ledger.
 
     Ledger must never depend on Billing, Plans, or Meter for journal balance
     tracking.
   }
 
   interface {
-    Ledger exposes a *posting entry* that appends a cents amount charge and returns
-    the entry count.
+    Ledger exposes *post entry* that appends a cents charge and returns the entry
+    count.
 
-    Ledger exposes *journal balance* to return the sum of posted cents amount
-    entries.
+    Ledger exposes *journal balance* to return the sum of posted cents entries.
   }
 
   decisions {

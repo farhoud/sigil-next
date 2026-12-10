@@ -5,18 +5,17 @@ component Money {
   }
 
   state {
-    Money represents every currency value as a signed integer cents amount.
+    Money represents every currency value as signed integer cents.
   }
 
   constraints {
-    Money is the shared kernel vocabulary providing cents amount and
-    half-up rounding that any component may use without violating closed
-    dependencies.
+    Money is the shared kernel vocabulary providing cents and round half up that
+    any component may use without violating closed dependencies.
   }
 
   interface {
-    Money exposes *cents amount* for exact integer currency values.
+    Money exposes *cents* for exact integer currency values.
 
-    Money exposes *half-up rounding* for deterministic fractional cent math.
+    Money exposes *round half up* for deterministic fractional cent math.
   }
 }

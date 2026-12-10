@@ -1,4 +1,4 @@
-@money.sigil from Money import { cents amount, half-up rounding }
+@money.sigil from Money import { cents, round half up }
 
 component Plans {
   goal {
@@ -6,14 +6,13 @@ component Plans {
   }
 
   constraints {
-    Plans depends on Money for cents amount and half-up rounding, and is allowed to
-    depend only on Money with closed dependencies.
+    Plans depends on Money for cents and round half up, and is allowed to depend
+    only on Money with closed dependencies.
 
-    Plans must never depend on Ledger or Billing when computing tier pricing.
+    Plans must never depend on Ledger or Billing when computing price tier.
   }
 
   interface {
-    Plans exposes *tier pricing* to convert usage units and a rate into a
-    cents amount.
+    Plans exposes *price tier* to convert usage units and a rate into cents.
   }
 }

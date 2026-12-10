@@ -1,0 +1,3 @@
+{"key":"constraints:~:5ee15a47","sha":"5ee15a4727cb689b","facts":[{"Forbids":{"subject":"Plans","target":{"Comp":"Ledger"},"declared_in":"Plans"}},{"Forbids":{"subject":"Plans","target":{"Comp":"Billing"},"declared_in":"Plans"}}]}
+{"key":"constraints:~:76db414e","sha":"76db414edf40cbb7","facts":[{"Depends":{"subject":"Plans","target":{"Comp":"Money"}}},{"Allows":{"subject":"Plans","target":{"Comp":"Money"},"declared_in":"Plans"}},{"ClosedDeps":{"subject":"Plans","declared_in":"Plans"}}]}
+{"key":"interface:~:349ecb8d","sha":"349ecb8d5a9aae9e","facts":[{"Exposes":{"tag":"price tier"}}]}
