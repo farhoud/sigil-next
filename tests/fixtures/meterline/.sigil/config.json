@@ -1,0 +1,22 @@
+{
+  "sigilVersion": "0.9.0",
+  "workspace": {
+    "name": "meterline",
+    "members": []
+  },
+  "files": {
+    "include": ["**/*.sigil"],
+    "exclude": []
+  },
+  "tools": {
+    "sigil": {
+      "components": {
+        "Money": { "scope": ["src/money.rs"] },
+        "Meter": { "scope": ["src/meter.rs"] },
+        "Plans": { "scope": ["src/plans.rs"] },
+        "Ledger": { "scope": ["src/ledger.rs"] },
+        "Billing": { "scope": ["src/billing.rs"], "strict": true }
+      }
+    }
+  }
+}

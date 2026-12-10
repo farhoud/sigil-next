@@ -1,0 +1,19 @@
+@money.sigil from Money import { cents amount, half-up rounding }
+
+component Plans {
+  goal {
+    Plans prices metered usage against rate tiers.
+  }
+
+  constraints {
+    Plans depends on Money for cents amount and half-up rounding, and is allowed to
+    depend only on Money with closed dependencies.
+
+    Plans must never depend on Ledger or Billing when computing tier pricing.
+  }
+
+  interface {
+    Plans exposes *tier pricing* to convert usage units and a rate into a
+    cents amount.
+  }
+}

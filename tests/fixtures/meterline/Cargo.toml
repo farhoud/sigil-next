@@ -1,0 +1,10 @@
+[package]
+name = "meterline"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Standalone fixture crate: excluded from the parent sigil-v2 workspace.
+[workspace]
+
+[dependencies]

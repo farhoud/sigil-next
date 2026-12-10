@@ -1,0 +1,21 @@
+component Meter {
+  goal {
+    Meter captures metered usage events and tracks running totals.
+  }
+
+  state {
+    Meter stores an append-only *usage log* of whole usage units.
+  }
+
+  constraints {
+    Meter is allowed to depend only on Money, with closed dependencies, to keep
+    usage recording isolated.
+
+    Meter must never depend on Ledger or Billing for usage log maintenance.
+  }
+
+  interface {
+    Meter exposes *usage recording* to append units to the usage log and return the
+    running total.
+  }
+}

@@ -1,0 +1,37 @@
+@money.sigil from Money import { cents amount }
+
+component Ledger {
+  goal {
+    Ledger maintains an append-only financial journal of posted charges.
+  }
+
+  state {
+    Ledger stores an append-only sequence of cents amount entries summarized by
+    journal balance.
+  }
+
+  constraints {
+    Ledger depends on Money for cents amount and is allowed to depend only on
+    Money, with closed dependencies.
+
+    Only Billing may import the posting entry of Ledger.
+
+    Ledger must never depend on Billing, Plans, or Meter for journal balance
+    tracking.
+  }
+
+  interface {
+    Ledger exposes a *posting entry* that appends a cents amount charge and returns
+    the entry count.
+
+    Ledger exposes *journal balance* to return the sum of posted cents amount
+    entries.
+  }
+
+  decisions {
+    LegacyExport {
+      Keep a named waiver group available if an audited read-only export needs a
+      temporary exception.
+    }
+  }
+}

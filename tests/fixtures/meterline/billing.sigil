@@ -1,0 +1,34 @@
+@money.sigil from Money import { cents amount, half-up rounding }
+@meter.sigil from Meter import { usage recording }
+@plans.sigil from Plans import { tier pricing }
+@ledger.sigil from Ledger import { posting entry }
+
+component Billing {
+  goal {
+    Billing coordinates metering, pricing, and ledger posting to issue tenant
+    invoices.
+  }
+
+  constraints {
+    Billing depends on Meter, Plans, Ledger, and Money for invoice issuance, is
+    allowed to depend only on Meter, Plans, Ledger, and Money, and has closed
+    dependencies.
+
+    The dependency graph over Money, Meter, Plans, Ledger, and Billing for
+    invoice issuance must remain acyclic.
+
+    Billing imports the posting entry of Ledger to record every issued charge.
+
+    Every invoice issuance rounds fractional cents with half-up rounding so
+    half-cent remainders round up to the next cent.
+
+    Every invoice issuance should be easy for finance teams to audit at month-end.
+
+    Invoice issuance should feel fast and responsive for operators.
+  }
+
+  interface {
+    Billing exposes *invoice issuance* to record usage via usage recording, price
+    it via tier pricing, and post the cents amount through posting entry.
+  }
+}
