@@ -448,3 +448,26 @@ fn map_of_a_subdirectory_is_its_own_root_and_refreshes_a_cache_only_where_sigil_
     ws.run(&["map", ws.root.join("src/rooms").to_str().unwrap()]);
     assert!(ws.root.join("src/rooms/.sigil/cache/ast.json").is_file());
 }
+
+#[test]
+fn ae14_a_cache_from_before_import_binds_rebuilds_once_and_changes_no_output() {
+    let ws = managed("cache-ae14");
+    let before = ws.run(&["check", "--json", "--no-cache"]);
+    // A cache an older extractor wrote: another extractor version, and facts that have no `binds` field.
+    let (_, st) = load(&ws, &late());
+    assert_eq!(st.parsed.len(), 4);
+    let mut v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(ast(&ws)).unwrap()).unwrap();
+    v["extractor_version"] = "0123456789abcdef".into();
+    for e in v["files"].as_object_mut().unwrap().values_mut() {
+        for i in e["facts"]["imports"].as_array_mut().unwrap() {
+            i.as_object_mut().unwrap().remove("binds");
+        }
+    }
+    std::fs::write(ast(&ws), v.to_string()).unwrap();
+    let (_, st) = load(&ws, &late());
+    assert_eq!(st.parsed.len(), 4, "the old cache is rebuilt once: {:?}", st.parsed);
+    assert!(st.wrote);
+    let (_, st) = load(&ws, &late());
+    assert!(st.parsed.is_empty(), "a second run parses no file: {:?}", st.parsed);
+    assert_eq!(ws.run(&["check", "--json"]), before, "output and exit code are unchanged");
+}

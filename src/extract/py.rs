@@ -179,7 +179,8 @@ fn import_specs(n: Node, src: &str) -> Vec<Bound> {
 
 fn to_imp(b: &Bound) -> Imp {
     let names = if b.star || b.orig == "*" { vec![] } else { vec![b.orig.clone()] };
-    Imp { spec: b.spec.clone(), names, star: b.star }
+    let binds = if b.star { vec![] } else { vec![(b.orig.clone(), b.bound.clone())] };
+    Imp { spec: b.spec.clone(), names, star: b.star, binds }
 }
 
 /// Runtime imports in source order: a whole-tree scan, because a function-level import is a runtime import, that skips

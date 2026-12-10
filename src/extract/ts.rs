@@ -203,22 +203,35 @@ pub fn extract(path: &str, src: &str) -> FileFacts {
                 if type_kw(st) {
                     continue;
                 }
-                let (mut names, mut any_value, mut has_clause) = (vec![], false, false);
+                let (mut names, mut binds, mut any_value, mut has_clause) = (vec![], vec![], false, false);
                 let mut c2 = st.walk();
                 for cl in st.children(&mut c2).filter(|k| k.kind() == "import_clause") {
                     has_clause = true;
                     let mut c3 = cl.walk();
                     for part in cl.children(&mut c3) {
                         match part.kind() {
-                            "identifier" => (any_value, names) = (true, [names, vec!["default".into()]].concat()),
-                            "namespace_import" => (any_value, names) = (true, [names, vec!["*".into()]].concat()),
+                            "identifier" => {
+                                (any_value, names) = (true, [names, vec!["default".into()]].concat());
+                                binds.push(("default".to_string(), text(part, src).to_string()));
+                            }
+                            "namespace_import" => {
+                                (any_value, names) = (true, [names, vec!["*".into()]].concat());
+                                let mut c5 = part.walk();
+                                let id = part.children(&mut c5).find(|k| k.kind() == "identifier");
+                                if let Some(id) = id {
+                                    binds.push(("*".to_string(), text(id, src).to_string()));
+                                }
+                            }
                             "named_imports" => {
                                 let mut c4 = part.walk();
                                 for sp in part.children(&mut c4).filter(|k| k.kind() == "import_specifier") {
                                     if !type_kw(sp) {
                                         any_value = true;
                                         if let Some(n) = sp.child_by_field_name("name") {
-                                            names.push(text(n, src).to_string());
+                                            let orig = text(n, src).to_string();
+                                            let local = sp.child_by_field_name("alias").map(|a| text(a, src).to_string()).unwrap_or_else(|| orig.clone());
+                                            names.push(orig.clone());
+                                            binds.push((orig, local));
                                         }
                                     }
                                 }
@@ -228,7 +241,7 @@ pub fn extract(path: &str, src: &str) -> FileFacts {
                     }
                 }
                 if !has_clause || any_value {
-                    ff.imports.push(Imp { spec: unquote(text(srcn, src)), names, star: false });
+                    ff.imports.push(Imp { spec: unquote(text(srcn, src)), names, binds, ..Default::default() });
                 }
             }
             "export_statement" => {
@@ -276,7 +289,7 @@ pub fn extract(path: &str, src: &str) -> FileFacts {
                             Some(s) => {
                                 ff.reexports.push((alias, orig, s.clone()));
                                 if !is_type {
-                                    ff.imports.push(Imp { spec: s.clone(), names: vec![text(n, src).into()], star: false });
+                                    ff.imports.push(Imp { spec: s.clone(), names: vec![text(n, src).into()], ..Default::default() });
                                 }
                             }
                             None => ff.exports.push((alias, orig)),
@@ -290,7 +303,7 @@ pub fn extract(path: &str, src: &str) -> FileFacts {
                     } else {
                         ff.star_from.push(s.clone());
                     }
-                    ff.imports.push(Imp { spec: s.clone(), names: vec![], star: true });
+                    ff.imports.push(Imp { spec: s.clone(), star: true, ..Default::default() });
                 }
             }
             _ => decl_defs(st, src, &mut ff.defs),
@@ -309,7 +322,7 @@ pub fn extract(path: &str, src: &str) -> FileFacts {
         stack.extend(n.children(&mut c));
     }
     dynamic.sort();
-    ff.imports.extend(dynamic.into_iter().map(|(_, spec)| Imp { spec, names: vec!["*".into()], star: false }));
+    ff.imports.extend(dynamic.into_iter().map(|(_, spec)| Imp { spec, names: vec!["*".into()], ..Default::default() }));
     // The first definition of a name in source order wins.
     let mut seen = std::collections::BTreeSet::new();
     ff.defs.retain(|d| seen.insert(d.name.clone()));

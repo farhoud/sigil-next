@@ -62,6 +62,11 @@ pub struct Imp {
     pub spec: String,
     pub names: Vec<String>,
     pub star: bool,
+    /// Every local binding of this import as `(imported name, local name)`; the imported name is `"*"` for a namespace or
+    /// module binding. Empty for a wildcard, a dynamic import, a re-export source and a hand-built or legacy `Imp`, whose
+    /// consumers fall back to `names` as the local names.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub binds: Vec<(String, String)>,
 }
 
 /// A declared test, language-neutral: `title_path` is the enclosing suites' titles then the test's own title.
