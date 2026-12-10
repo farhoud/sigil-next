@@ -1,5 +1,5 @@
 use sigil::extract::{CacheMode, LoadOpts};
-use sigil::{brief, fmt, kernel, lock, map, sync, waive, Sev};
+use sigil::{brief, fmt, init, kernel, lock, map, sync, waive, Sev};
 use std::io::{IsTerminal, Read};
 use std::path::PathBuf;
 use std::process::exit;
@@ -67,7 +67,7 @@ fn die(m: &str) -> ! {
 
 fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
-    let Some(cmd) = argv.first().cloned() else { die("usage: sigil <map|ratchet|check|sync|answer|brief|waive|fmt|test> ...") };
+    let Some(cmd) = argv.first().cloned() else { die("usage: sigil <init|map|ratchet|check|sync|answer|brief|waive|fmt|test> ...") };
     // `sigil test` takes the wrapped command after the first `--`: its own flags are never read as sigil's.
     let (own, wrapped) = match argv.iter().position(|x| x == "--") {
         Some(i) if cmd == "test" => (&argv[1..i], Some(argv[i + 1..].to_vec())),
@@ -89,6 +89,15 @@ fn main() {
             let (Some(c), Some(scope)) = (p.first(), a.val("--scope")) else { die("usage: sigil ratchet <Comp> --scope <glob> [--tighten]") };
             match map::ratchet_with(&root, c, &scope, a.flag("--tighten"), LOCK_WAIT, &opts) {
                 Ok(f) => println!("ratchet {c}: froze {} export(s), {} import edge(s); dropped {}", f.exports, f.imports, f.dropped),
+                Err(e) => die(&e),
+            }
+        }
+        "init" => {
+            if a.flag("--from-map") {
+                die("--from-map is not available yet");
+            }
+            match init::scaffold(&root, &[], LOCK_WAIT) {
+                Ok(name) => println!("initialized .sigil/ for workspace `{name}`: wrote .sigil/config.json (no components yet) and .sigil/cache/.gitignore"),
                 Err(e) => die(&e),
             }
         }

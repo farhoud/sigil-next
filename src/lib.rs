@@ -9,6 +9,7 @@ pub mod evidence;
 pub mod extract;
 pub mod fmt;
 pub mod gitdiff;
+pub mod init;
 pub mod kernel;
 pub mod lock;
 pub mod map;

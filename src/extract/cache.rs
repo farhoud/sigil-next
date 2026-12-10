@@ -92,12 +92,18 @@ fn write(root: &Path, files: BTreeMap<String, Entry>) -> bool {
     if crate::store::write_atomic(&root.join(CACHE_FILE), bytes).is_err() {
         return false;
     }
-    // Everything under `.sigil/cache/` is disposable and machine-local (KD12).
-    let ignore = root.join(IGNORE_FILE);
-    if std::fs::read_to_string(&ignore).ok().as_deref() != Some("*\n") {
-        let _ = crate::store::write_atomic(&ignore, "*\n");
-    }
+    write_ignore(root);
     true
+}
+
+/// Everything under `.sigil/cache/` is disposable and machine-local (KD12): keep a `.gitignore` that says so. Best effort,
+/// and untouched when it is already right.
+pub(crate) fn write_ignore(root: &Path) -> bool {
+    let ignore = root.join(IGNORE_FILE);
+    if std::fs::read_to_string(&ignore).ok().as_deref() == Some("*\n") {
+        return true;
+    }
+    crate::store::write_atomic(&ignore, "*\n").is_ok()
 }
 
 /// `(size, mtime_ns)`; `None` for an unreadable stat or an mtime before the epoch.
