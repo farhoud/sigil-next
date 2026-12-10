@@ -3,7 +3,7 @@
 use crate::extract::LoadOpts;
 use crate::kernel::{anchor_fp, resolve_symbol, row_is_live, World};
 use crate::lock;
-use crate::store::{self, read_jsonl, write_jsonl, Binding, Fact, IrRow, Store};
+use crate::store::{self, upsert, write_jsonl, Binding, Fact, IrRow, Store};
 use crate::{est_tokens, sha_hex};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -185,17 +185,6 @@ pub struct Applied {
     /// `PackStale`: the snapshot no longer matches disk; only these handles are retried.
     pub stale: Vec<String>,
     pub rejected: Vec<(String, String)>,
-}
-
-fn upsert<T: serde::Serialize + serde::de::DeserializeOwned + Clone>(
-    path: &Path,
-    row: T,
-    same: impl Fn(&T) -> bool,
-    keep: impl Fn(&T) -> bool,
-) -> Result<(), String> {
-    let mut rows: Vec<T> = read_jsonl::<T>(path).into_iter().filter(|r| !same(r) && keep(r)).collect();
-    rows.push(row);
-    write_jsonl(path, &rows).map_err(|e| e.to_string())
 }
 
 /// Each item is validated against the CURRENT disk state and committed atomically on its own.

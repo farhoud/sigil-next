@@ -93,6 +93,10 @@ impl World {
     pub fn comp_files(&self, c: &str) -> Vec<&String> {
         self.file_comp.iter().filter(|(_, k)| *k == c).map(|(f, _)| f).collect()
     }
+    /// Whether component `comp` declares a `decisions` group named `group` (what a `Waives` row must reference).
+    pub fn has_decisions_group(&self, comp: &str, group: &str) -> bool {
+        self.design.comp(comp).is_some_and(|c| c.facets.iter().any(|f| f.contract == "decisions" && f.group.as_deref() == Some(group)))
+    }
     /// Greenfield: a component whose configured scope matches zero files is checked design-only.
     pub fn managed(&self, c: &str) -> bool {
         self.cfg.comps.contains_key(c) && !self.comp_files(c).is_empty()
@@ -668,8 +672,7 @@ pub fn check_with_base(w: &World, o: &Opts, base: Option<&Base>) -> Result<Repor
     // Waives → decisions group must exist.
     for b in &w.bindings {
         if let Binding::Waives { comp, group, .. } = b {
-            let ok = w.design.comp(comp).map(|c| c.facets.iter().any(|f| f.contract == "decisions" && f.group.as_deref() == Some(group))).unwrap_or(false);
-            if !ok {
+            if !w.has_decisions_group(comp, group) {
                 r.diags.push(Diag::new("DanglingRef", Sev::Err, comp.clone(), format!("Waives references missing decisions group `{group}`")));
             }
         }

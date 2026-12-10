@@ -239,6 +239,19 @@ pub fn read_jsonl<T: DeserializeOwned>(p: &Path) -> Vec<T> {
     read_jsonl_lines(p).0.into_iter().map(|r| r.1).collect()
 }
 
+/// Replace the rows of the JSONL file at `path` that are `same` as `row` with `row`, drop the rows `keep` rejects, and write
+/// the sorted file atomically.
+pub fn upsert<T: serde::Serialize + serde::de::DeserializeOwned + Clone>(
+    path: &Path,
+    row: T,
+    same: impl Fn(&T) -> bool,
+    keep: impl Fn(&T) -> bool,
+) -> Result<(), String> {
+    let mut rows: Vec<T> = read_jsonl::<T>(path).into_iter().filter(|r| !same(r) && keep(r)).collect();
+    rows.push(row);
+    write_jsonl(path, &rows).map_err(|e| e.to_string())
+}
+
 /// Replace `p` with `bytes` through a process-unique sibling temp file and a rename, so a lock-free reader sees the
 /// old file or the new one, never a torn file. The one write path for everything under `.sigil/` that a writer
 /// changes (JSONL rows, `ratchet.lock`, `config.json`, packs); the temp name never ends in `.jsonl`, so a leftover

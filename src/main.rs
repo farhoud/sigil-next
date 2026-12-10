@@ -1,5 +1,5 @@
 use sigil::extract::{CacheMode, LoadOpts};
-use sigil::{brief, fmt, kernel, lock, map, sync, Sev};
+use sigil::{brief, fmt, kernel, lock, map, sync, waive, Sev};
 use std::io::{IsTerminal, Read};
 use std::path::PathBuf;
 use std::process::exit;
@@ -18,8 +18,21 @@ impl Args {
     }
     /// Positional args: everything that is neither a `--flag` nor the value of a value-taking flag.
     fn pos(&self) -> Vec<String> {
-        const WITH_VAL: [&str; 12] =
-            ["--root", "--base", "--scope", "--component", "--kind", "--text", "--apply", "--files", "--format", "--report", "--ingest", "--git-diff"];
+        const WITH_VAL: [&str; 13] = [
+            "--root",
+            "--base",
+            "--scope",
+            "--component",
+            "--kind",
+            "--text",
+            "--apply",
+            "--files",
+            "--format",
+            "--report",
+            "--ingest",
+            "--git-diff",
+            "--group",
+        ];
         let mut out = vec![];
         let mut skip = false;
         for a in &self.0 {
@@ -54,7 +67,7 @@ fn die(m: &str) -> ! {
 
 fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
-    let Some(cmd) = argv.first().cloned() else { die("usage: sigil <map|ratchet|check|sync|answer|brief|fmt|test> ...") };
+    let Some(cmd) = argv.first().cloned() else { die("usage: sigil <map|ratchet|check|sync|answer|brief|waive|fmt|test> ...") };
     // `sigil test` takes the wrapped command after the first `--`: its own flags are never read as sigil's.
     let (own, wrapped) = match argv.iter().position(|x| x == "--") {
         Some(i) if cmd == "test" => (&argv[1..i], Some(argv[i + 1..].to_vec())),
@@ -76,6 +89,17 @@ fn main() {
             let (Some(c), Some(scope)) = (p.first(), a.val("--scope")) else { die("usage: sigil ratchet <Comp> --scope <glob> [--tighten]") };
             match map::ratchet_with(&root, c, &scope, a.flag("--tighten"), LOCK_WAIT, &opts) {
                 Ok(f) => println!("ratchet {c}: froze {} export(s), {} import edge(s); dropped {}", f.exports, f.imports, f.dropped),
+                Err(e) => die(&e),
+            }
+        }
+        "waive" => {
+            let p = a.pos();
+            let (Some(c), Some(sym), Some(g)) = (p.first(), p.get(1), a.val("--group")) else {
+                die("usage: sigil waive <Comp> <file::symbol> --group <decisions-group>")
+            };
+            match waive::waive(&root, c, sym, &g, LOCK_WAIT, &opts) {
+                Ok(r) if r.added => println!("waived {c} {sym} under decisions group {g}\n{}", waive::next_step(c, sym)),
+                Ok(_) => println!("{c} {sym} is already waived under decisions group {g}; nothing written"),
                 Err(e) => die(&e),
             }
         }

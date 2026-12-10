@@ -16,6 +16,7 @@ pub mod resolve;
 pub mod runner;
 pub mod store;
 pub mod sync;
+pub mod waive;
 pub mod weaken;
 
 use serde::{Deserialize, Serialize};
