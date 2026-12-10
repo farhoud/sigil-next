@@ -1,4 +1,5 @@
 //! Sigil v2 validation spike: DESIGN.md v0.3 / OLOG.md v0.3 translated into plain Rust.
+pub mod base;
 pub mod brief;
 pub mod challenge;
 pub mod config;

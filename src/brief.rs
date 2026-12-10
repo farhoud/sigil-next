@@ -1,7 +1,8 @@
 //! `sigil brief` (Risk-First, zero composite scores) and `sigil answer` (TTY-gated human ownership ledger).
 use crate::challenge::{self, Challenge};
-use crate::kernel::{base_ir, check, rule_fp, stamped, Opts, World};
-use crate::store::{read_jsonl, write_jsonl, Answer, Binding, Fact, IrRow, Store};
+use crate::base::Base;
+use crate::kernel::{check_with_base, rule_fp, stamped, Opts, World};
+use crate::store::{read_jsonl, write_jsonl, Answer, Binding, Fact, Store};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -13,33 +14,19 @@ pub struct BriefOpts {
     pub base: Option<String>,
 }
 
-fn base_rows(base: &str) -> Vec<(String, IrRow)> {
-    let mut v = vec![];
-    if let Ok(rd) = std::fs::read_dir(Path::new(base).join(".sigil/ir")) {
-        for e in rd.flatten() {
-            let c = e.file_name().to_string_lossy().trim_end_matches(".jsonl").to_string();
-            v.extend(read_jsonl::<IrRow>(&e.path()).into_iter().map(|r| (c.clone(), r)));
-        }
-    }
-    v
-}
-
-fn red_box(w: &World, base: &str, rep: &crate::kernel::Report) -> Option<String> {
-    let old = base_rows(base);
+fn red_box(w: &World, base: &Base, rep: &crate::kernel::Report) -> Option<String> {
+    let old: Vec<(&String, &crate::store::IrRow)> = base.rows.iter().map(|((c, _), r)| (c, r)).collect();
     let cur_facts: Vec<&Fact> = w.ir.iter().flat_map(|(_, r)| r.facts.iter()).collect();
     let dropped =
         old.iter().flat_map(|(_, r)| r.facts.iter()).filter(|f| matches!(f, Fact::Forbids { .. } | Fact::Rule { .. }) && !cur_facts.contains(f)).count();
-    let hollowed = old.iter().filter(|(c, r)| !r.facts.is_empty() && w.ir.iter().any(|(c2, r2)| c2 == c && r2.key == r.key && r2.facts.is_empty())).count();
+    let hollowed = old.iter().filter(|(c, r)| !r.facts.is_empty() && w.ir.iter().any(|(c2, r2)| c2 == *c && r2.key == r.key && r2.facts.is_empty())).count();
     let old_facts: Vec<&Fact> = old.iter().flat_map(|(_, r)| r.facts.iter()).collect();
     let widened = cur_facts.iter().filter(|f| matches!(f, Fact::Allows { .. }) && !old_facts.contains(f)).count()
         + cur_facts.iter().filter(|f| matches!(f, Fact::OnlyImporter { of, allowed, .. } if old_facts.iter().any(|o| matches!(o, Fact::OnlyImporter { of: of2, allowed: a2, .. } if of2 == of && allowed.iter().any(|x| !a2.contains(x)))))).count();
-    let b = Path::new(base);
-    let old_waives = Store::new(b).bindings().0.iter().filter(|x| matches!(x, Binding::Waives { .. })).count();
+    let old_waives = base.bindings.iter().filter(|x| matches!(x, Binding::Waives { .. })).count();
     let waives = w.bindings.iter().filter(|x| matches!(x, Binding::Waives { .. })).count().saturating_sub(old_waives);
     let rat = |m: &BTreeMap<String, crate::store::RatchetEntry>| m.values().map(|e| e.exports.len() + e.imports.len()).sum::<usize>();
-    let old_rat: BTreeMap<String, crate::store::RatchetEntry> =
-        std::fs::read_to_string(b.join(".sigil/ratchet.lock")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
-    let growth = rat(&w.ratchet).saturating_sub(rat(&old_rat));
+    let growth = rat(&w.ratchet).saturating_sub(rat(&base.ratchet));
     let stamp = w
         .answers
         .iter()
@@ -60,9 +47,10 @@ fn red_box(w: &World, base: &str, rep: &crate::kernel::Report) -> Option<String>
 }
 
 pub fn brief(w: &World, o: &BriefOpts) -> Result<String, String> {
-    let rep = check(w, &Opts { design_only: w.code.is_empty(), base: o.base.clone(), ..Default::default() })?;
+    let base = o.base.as_deref().map(|b| Base::open(&w.root, b, &w.design)).transpose()?;
+    let rep = check_with_base(w, &Opts { design_only: w.code.is_empty(), base: o.base.clone(), ..Default::default() }, base.as_ref())?;
     let mut s = String::new();
-    if let Some(b) = &o.base {
+    if let Some(b) = &base {
         if let Some(rb) = red_box(w, b, &rep) {
             s += &rb; // Line 1 when non-zero
         }
@@ -238,7 +226,7 @@ pub fn record_answer_with(
     }
     let w = World::load_with_opts(root, opts)?;
     // An unreadable `--base` is an error for every answer, not only an erosion one.
-    let base_rows = base.map(|b| base_ir(&w, b)).transpose()?;
+    let base = base.map(|b| Base::open(root, b, &w.design)).transpose()?;
     if let Some(c) = challenge.strip_prefix("erosion:") {
         if c != comp || w.design.comp(comp).is_none() {
             return Err(format!("`{challenge}` is not an erosion challenge of a declared component `{comp}`"));
@@ -251,7 +239,7 @@ pub fn record_answer_with(
             ));
         }
         let cur = challenge::current_facts(&w, comp);
-        let st = base_rows.as_ref().is_some_and(|rows| stamped(text, &challenge::dropped_idents(&challenge::base_facts(rows, comp), &cur)));
+        let st = base.as_ref().is_some_and(|b| stamped(text, &challenge::dropped_idents(&challenge::base_facts(&b.rows, comp), &cur)));
         let a = Answer {
             comp: comp.into(),
             challenge: challenge.into(),

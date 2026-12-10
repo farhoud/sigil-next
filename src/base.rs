@@ -1,0 +1,135 @@
+//! The one `--base` snapshot reader. `check`, `brief` and `answer` read the base through [`Base::read`], so a directory and
+//! a git commit holding the same files give the same data and the three commands can never disagree about the base.
+//!
+//! A git ref is resolved once to its commit id, and every `git show` then reads that id, so a moving `HEAD` cannot split
+//! one run across two bases. A file read has three outcomes: present, absent (empty: a new component or no baseline), or
+//! unreadable and unparsable. The last is an error for `config.json` and `ratchet.lock`: a gate must never pass on a base it
+//! could not read. Unparsable IR and binding lines are dropped line by line (an IR line can only hide a drop, a binding
+//! line only adds a waive).
+use crate::config::Config;
+use crate::design::Design;
+use crate::store::{binding_shape, Binding, IrRow, RatchetEntry};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+/// Stored rows of the base by `(comp, key)`, for the components of the current design.
+pub type BaseRows = BTreeMap<(String, String), IrRow>;
+
+/// What `--base` names: a directory, or a git commit (already resolved to its id).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BaseSpec {
+    Dir(PathBuf),
+    Rev(String),
+}
+
+/// `git -C <root> <args>` with a fixed locale so its "missing path" wording can be matched.
+pub fn git(root: &Path, args: &[&str]) -> std::io::Result<std::process::Output> {
+    std::process::Command::new("git").env("LC_ALL", "C").arg("-C").arg(root).args(args).output()
+}
+
+fn unresolved(base: &str, why: &str) -> String {
+    format!("--base {base} does not resolve ({why})")
+}
+
+impl BaseSpec {
+    /// Today's rules: an existing directory is a `Dir`; a value starting with `-` is rejected; anything else must resolve to a
+    /// git commit under `root`, whose id becomes the `Rev`.
+    pub fn parse(root: &Path, value: &str) -> Result<BaseSpec, String> {
+        if Path::new(value).is_dir() {
+            return Ok(BaseSpec::Dir(PathBuf::from(value)));
+        }
+        if value.starts_with('-') {
+            return Err(unresolved(value, "not a directory, and a git ref cannot start with `-`"));
+        }
+        let id = resolve_commit(root, value).map_err(|why| unresolved(value, &why))?;
+        Ok(BaseSpec::Rev(id))
+    }
+}
+
+/// The commit id `rev` names in the repository containing `root`.
+pub fn resolve_commit(root: &Path, rev: &str) -> Result<String, String> {
+    let o = git(root, &["rev-parse", "--verify", "--quiet", "--end-of-options", &format!("{rev}^{{commit}}")]).map_err(|e| format!("cannot run git: {e}"))?;
+    if !o.status.success() {
+        return Err("not a directory and not a git commit".into());
+    }
+    Ok(String::from_utf8_lossy(&o.stdout).trim().to_string())
+}
+
+/// The base's state, read once.
+#[derive(Debug)]
+pub struct Base {
+    pub spec: BaseSpec,
+    /// How the base is named in messages: what the user typed, or the commit id.
+    pub label: String,
+    /// The workspace root (git calls run from here, so a root below the toplevel finds its own `.sigil`).
+    pub root: PathBuf,
+    /// IR rows of the components of the current design.
+    pub rows: BaseRows,
+    /// Bindings of the components of the current design.
+    pub bindings: Vec<Binding>,
+    /// `ratchet.lock`; empty when absent.
+    pub ratchet: BTreeMap<String, RatchetEntry>,
+    /// `config.json`; `None` when the base has none (every current component is then new).
+    pub config: Option<Config>,
+}
+
+impl Base {
+    /// Parse `value` and read the base it names; messages name the base as `value`.
+    pub fn open(root: &Path, value: &str, design: &Design) -> Result<Base, String> {
+        let spec = BaseSpec::parse(root, value)?;
+        Base::read_labeled(root, spec, value, design)
+    }
+
+    pub fn read(root: &Path, spec: BaseSpec, design: &Design) -> Result<Base, String> {
+        let label = match &spec {
+            BaseSpec::Dir(d) => d.display().to_string(),
+            BaseSpec::Rev(id) => id.clone(),
+        };
+        Base::read_labeled(root, spec, &label, design)
+    }
+
+    fn read_labeled(root: &Path, spec: BaseSpec, label: &str, design: &Design) -> Result<Base, String> {
+        let mut b = Base { spec, label: label.into(), root: root.into(), rows: BTreeMap::new(), bindings: vec![], ratchet: BTreeMap::new(), config: None };
+        for c in design.comps() {
+            for l in b.text(&format!(".sigil/ir/{}.jsonl", c.name))?.unwrap_or_default().lines().filter(|l| !l.trim().is_empty()) {
+                if let Ok(row) = serde_json::from_str::<IrRow>(l) {
+                    b.rows.insert((c.name.clone(), row.key.clone()), row);
+                }
+            }
+            for l in b.text(&format!(".sigil/bindings/{}.jsonl", c.name))?.unwrap_or_default().lines().filter(|l| !l.trim().is_empty()) {
+                if let Some(x) = serde_json::from_str::<Binding>(l).ok().filter(|x| binding_shape(x).is_ok()) {
+                    b.bindings.push(x);
+                }
+            }
+        }
+        if let Some(t) = b.text(".sigil/ratchet.lock")? {
+            b.ratchet = serde_json::from_str(&t).map_err(|e| format!("--base {}: .sigil/ratchet.lock is not readable: {e}", b.label))?;
+        }
+        if let Some(t) = b.text(".sigil/config.json")? {
+            b.config = Some(Config::from_bytes(t.as_bytes()).map_err(|e| format!("--base {}: .sigil/config.json is not readable: {e}", b.label))?);
+        }
+        Ok(b)
+    }
+
+    /// The text of `rel` (a root-relative POSIX path) in the base: `None` when the file is absent.
+    pub fn text(&self, rel: &str) -> Result<Option<String>, String> {
+        match &self.spec {
+            BaseSpec::Dir(d) => match std::fs::read_to_string(d.join(rel)) {
+                Ok(t) => Ok(Some(t)),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(format!("--base {}: cannot read {rel}: {e}", self.label)),
+            },
+            BaseSpec::Rev(id) => {
+                // `./` anchors the path at `--root`, so a root below the git toplevel still finds its own `.sigil`.
+                let o = git(&self.root, &["show", &format!("{id}:./{rel}")]).map_err(|e| format!("--base {}: cannot run git: {e}", self.label))?;
+                if o.status.success() {
+                    Ok(Some(String::from_utf8_lossy(&o.stdout).into_owned()))
+                } else if String::from_utf8_lossy(&o.stderr).lines().any(|l| l.contains("does not exist in") || l.contains("exists on disk, but not in")) {
+                    Ok(None)
+                } else {
+                    Err(format!("--base {}: `git show` of {rel} failed: {}", self.label, String::from_utf8_lossy(&o.stderr).trim()))
+                }
+            }
+        }
+    }
+}

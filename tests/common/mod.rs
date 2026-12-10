@@ -561,3 +561,28 @@ impl Ws {
         self.proofs()["tests"][id]["outcome"].as_str().map(String::from)
     }
 }
+
+/// `git <args>` in `dir` with a fixed identity; panics when it fails. Returns stdout.
+pub fn git_in(dir: &Path, args: &[&str]) -> String {
+    let o = Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]).args(args).current_dir(dir).output().unwrap();
+    assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+    String::from_utf8_lossy(&o.stdout).into()
+}
+
+/// `git add -A` and commit in `dir` (`git init` first when it is not a repository yet).
+pub fn commit_dir(dir: &Path, msg: &str) {
+    if !dir.join(".git").exists() && !Command::new("git").args(["rev-parse", "--git-dir"]).current_dir(dir).output().unwrap().status.success() {
+        git_in(dir, &["init", "-q"]);
+    }
+    git_in(dir, &["add", "-A"]);
+    git_in(dir, &["commit", "-q", "--allow-empty", "-m", msg]);
+}
+
+impl Ws {
+    pub fn git(&self, args: &[&str]) -> String {
+        git_in(&self.root, args)
+    }
+    pub fn commit(&self, msg: &str) {
+        commit_dir(&self.root, msg)
+    }
+}

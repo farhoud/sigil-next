@@ -7,7 +7,8 @@
 //! live facts (all but `Exposes` and `Claim`) number fewer than its rows in `--base`, and its `code_fp` is the
 //! fingerprint of that current fact set.
 use crate::design::Facet;
-use crate::kernel::{live_rows, stamped, BaseRows, World};
+use crate::base::BaseRows;
+use crate::kernel::{live_rows, stamped, World};
 use crate::store::{fact_idents, Fact, IrRow};
 use std::collections::{BTreeMap, BTreeSet};
 

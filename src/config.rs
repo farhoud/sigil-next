@@ -6,7 +6,7 @@ use sigil_core::language::{config::read_config_bytes, workspace::CONFIG_PATH};
 use std::collections::BTreeMap;
 use std::path::Path;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Strict {
     Off,
     Ratchet,
@@ -44,7 +44,12 @@ impl Config {
     /// stay untouched in core's tools map).
     pub fn load(root: &Path) -> Result<Config, String> {
         let bytes = std::fs::read(root.join(CONFIG_PATH)).map_err(|e| format!("config: {e}"))?;
-        let read = read_config_bytes(CONFIG_PATH, &bytes);
+        Config::from_bytes(&bytes)
+    }
+
+    /// Parse the bytes of a `.sigil/config.json` (the workspace's own, or one read from `--base`).
+    pub fn from_bytes(bytes: &[u8]) -> Result<Config, String> {
+        let read = read_config_bytes(CONFIG_PATH, bytes);
         let Some(cfg) = read.config else {
             let msgs: Vec<String> = read.diagnostics.iter().map(|d| d.message.clone()).collect();
             return Err(format!("config: {}", msgs.join("; ")));
