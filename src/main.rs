@@ -84,6 +84,19 @@ fn main() {
             let (dir, only) = if r.is_file() { (r.parent().unwrap().to_path_buf(), r.file_name().map(|f| f.to_string_lossy().to_string())) } else { (r, None) };
             print!("{}", map::map_with(&dir, only.as_deref(), &opts).render());
         }
+        "ratchet" if a.flag("--from-map") => {
+            if !a.pos().is_empty() || a.flag("--scope") || a.flag("--tighten") {
+                die("--from-map freezes every component without a baseline; it cannot be combined with <Comp>, --scope or --tighten");
+            }
+            let r = map::ratchet_from_map(&root, LOCK_WAIT, &opts).unwrap_or_else(|e| die(&e));
+            for (c, e, i) in &r.frozen {
+                println!("ratchet {c}: froze {e} export(s), {i} import edge(s)");
+            }
+            for c in &r.skipped {
+                println!("skipped {c}: its scope matches no files (a design-only component)");
+            }
+            println!("ratchet --from-map: froze {}, already frozen {}, skipped {}", r.frozen.len(), r.already, r.skipped.len());
+        }
         "ratchet" => {
             let p = a.pos();
             let (Some(c), Some(scope)) = (p.first(), a.val("--scope")) else { die("usage: sigil ratchet <Comp> --scope <glob> [--tighten]") };

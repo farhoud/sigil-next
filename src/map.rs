@@ -91,6 +91,14 @@ fn list(v: &[String]) -> String {
     }
 }
 
+/// The exports and component-import edges `comp` has today: what a freeze records. The one freeze core, shared by
+/// `ratchet <Comp>` and `ratchet --from-map`; `syms` is computed once by the caller.
+fn current_debt(w: &World, syms: &kernel::Symbols, comp: &str) -> (BTreeSet<String>, BTreeSet<String>) {
+    let exports = syms.exports.get(comp).cloned().unwrap_or_default();
+    let imports = kernel::observed_targets(w, comp, &BTreeSet::new(), true).into_keys().filter(|t| t.starts_with("Comp:")).collect();
+    (exports, imports)
+}
+
 pub struct Frozen {
     pub exports: usize,
     pub imports: usize,
@@ -130,10 +138,7 @@ pub fn ratchet_with(root: &Path, comp: &str, scope: &str, tighten: bool, wait: D
     if !w.managed(comp) {
         return Err(format!("scope `{scope}` matches no files for {comp}"));
     }
-    let syms = kernel::symbols(&w);
-    let cur_exports: BTreeSet<String> = syms.exports.get(comp).cloned().unwrap_or_default();
-    let prefixes = BTreeSet::new();
-    let cur_imports: BTreeSet<String> = kernel::observed_targets(&w, comp, &prefixes, true).into_keys().filter(|t| t.starts_with("Comp:")).collect();
+    let (cur_exports, cur_imports) = current_debt(&w, &kernel::symbols(&w), comp);
     let st = Store::new(root);
     let mut lock = st.ratchet();
     let before = lock.get(comp).map(|e| e.exports.len() + e.imports.len());
@@ -149,5 +154,46 @@ pub fn ratchet_with(root: &Path, comp: &str, scope: &str, tighten: bool, wait: D
     let out = Frozen { exports: e.exports.len(), imports: e.imports.len(), dropped: before.map(|b| b - (e.exports.len() + e.imports.len())).unwrap_or(0) };
     lock.insert(comp.into(), e);
     st.write_ratchet(&lock).map_err(|e| e.to_string())?;
+    Ok(out)
+}
+
+/// What `ratchet --from-map` did, in component order.
+#[derive(Debug, Default)]
+pub struct FromMap {
+    /// `(component, exports, import edges)` of each component frozen by this run.
+    pub frozen: Vec<(String, usize, usize)>,
+    /// Components that already had a baseline: skipped untouched, never grown.
+    pub already: usize,
+    /// Components whose scope matches no files (a design-only component is legitimate): skipped and named.
+    pub skipped: Vec<String>,
+}
+
+/// `sigil ratchet --from-map`: freeze every configured component that has no `ratchet.lock` entry, in one lock, one load and one
+/// write (3B R9, R10, KD6, KTD10). A missing config or one with no components is an error before the lock is taken, so a failure
+/// creates no `.sigil/`; a run that freezes nothing writes nothing.
+pub fn ratchet_from_map(root: &Path, wait: Duration, opts: &LoadOpts) -> Result<FromMap, String> {
+    let early = crate::config::Config::load(root).map_err(|e| format!("{e} (run `sigil init` first)"))?;
+    if early.comps.is_empty() {
+        return Err("no components in .sigil/config.json: add some, or run `sigil init --from-map` in a fresh workspace".into());
+    }
+    let _lock = lock::acquire(root, wait)?;
+    let w = World::load_with_opts(root, opts)?;
+    let syms = kernel::symbols(&w);
+    let mut all = w.ratchet.clone();
+    let mut out = FromMap::default();
+    for (comp, cfg) in &w.cfg.comps {
+        if all.contains_key(comp) {
+            out.already += 1;
+        } else if !w.managed(comp) {
+            out.skipped.push(comp.clone());
+        } else {
+            let (exports, imports) = current_debt(&w, &syms, comp);
+            out.frozen.push((comp.clone(), exports.len(), imports.len()));
+            all.insert(comp.clone(), crate::store::RatchetEntry { scope: cfg.scope.clone(), exports, imports });
+        }
+    }
+    if !out.frozen.is_empty() {
+        Store::new(root).write_ratchet(&all).map_err(|e| e.to_string())?;
+    }
     Ok(out)
 }
