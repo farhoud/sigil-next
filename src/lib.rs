@@ -14,6 +14,7 @@ pub mod resolve;
 pub mod runner;
 pub mod store;
 pub mod sync;
+pub mod weaken;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};

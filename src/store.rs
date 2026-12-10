@@ -16,7 +16,7 @@ pub enum Target {
 }
 
 /// `only_importer ⊆ (Tag + Comp) × 𝒫(Comp)`: the protected thing.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Prot {
     Tag { comp: String, tag: String },
     Comp(String),

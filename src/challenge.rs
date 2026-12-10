@@ -6,11 +6,10 @@
 //! Erosion (`erosion:<Comp>`) is a [`ChallengeKind`] with no `file`: it opens when a component's own validated
 //! live facts (all but `Exposes` and `Claim`) number fewer than its rows in `--base`, and its `code_fp` is the
 //! fingerprint of that current fact set.
-use crate::design::Facet;
 use crate::base::BaseRows;
 use crate::kernel::{live_rows, stamped, World};
-use crate::store::{fact_idents, Fact, IrRow};
-use std::collections::{BTreeMap, BTreeSet};
+use crate::weaken::{base_facts, current_facts_by_comp, dropped_idents, FactSet};
+use std::collections::BTreeSet;
 
 /// An erosion answer (and the `STAMPED` check) needs at least this many characters.
 pub const MIN_ANSWER_CHARS: usize = 40;
@@ -44,42 +43,10 @@ impl Challenge {
     }
 }
 
-/// A component's erosion fact set, keyed by the serialized fact so iteration order is the hashing order.
-pub type FactSet = BTreeMap<String, Fact>;
-
-fn fact_set<'a>(facts: impl Iterator<Item = &'a Fact>) -> FactSet {
-    facts.filter(|f| f.erodes()).map(|f| (serde_json::to_string(f).unwrap_or_default(), f.clone())).collect()
-}
-
-/// The erosion fact set of `comp` now: its own validated live rows only.
-pub fn current_facts(w: &World, comp: &str) -> FactSet {
-    fact_set(live_rows(w).into_iter().filter(|(f, _)| f.comp == comp).flat_map(|(_, r)| r.facts.iter()))
-}
-
-/// The erosion fact set of every component with a live row, from one pass over the validated rows.
-fn current_facts_by_comp<'a>(live: &[(&'a Facet, &IrRow)]) -> BTreeMap<&'a str, FactSet> {
-    let mut by: BTreeMap<&str, FactSet> = BTreeMap::new();
-    for &(f, row) in live {
-        by.entry(f.comp.as_str()).or_default().extend(fact_set(row.facts.iter()));
-    }
-    by
-}
-
-/// The erosion fact set of `comp` in the base rows (every stored row of its IR file).
-pub fn base_facts(base: &BaseRows, comp: &str) -> FactSet {
-    let from = (comp.to_string(), String::new());
-    fact_set(base.range(from..).take_while(|((c, _), _)| c == comp).flat_map(|(_, r)| r.facts.iter()))
-}
-
 /// `code_fp` of an erosion challenge: first 8 hex of the hash of the sorted serialized facts.
 pub fn fact_fp(set: &FactSet) -> String {
     let all: Vec<&str> = set.keys().map(String::as_str).collect();
     crate::sha_hex(&[&all.join("\n")])[..8].to_string()
-}
-
-/// Identifiers (rule ids, tags, target and component names) of the facts present in `base` and absent from `cur`.
-pub fn dropped_idents(base: &FactSet, cur: &FactSet) -> BTreeSet<String> {
-    base.iter().filter(|(k, _)| !cur.contains_key(*k)).flat_map(|(_, f)| fact_idents(f)).collect()
 }
 
 /// Every challenge of the workspace. `base` feeds the erosion challenges; components in `skip` (ingest errors that

@@ -502,7 +502,7 @@ pub fn check_with_base(w: &World, o: &Opts, base: Option<&Base>) -> Result<Repor
     r.challenges = challenge::produce_with(w, base_rows, &blocked);
     for c in &r.challenges {
         if !challenge::cleared(w, c, o.gate) {
-            let (old, cur) = (challenge::base_facts(base_rows, &c.comp).len(), challenge::current_facts(w, &c.comp).len());
+            let (old, cur) = (crate::weaken::base_facts(base_rows, &c.comp).len(), crate::weaken::current_facts(w, &c.comp).len());
             let msg = format!(
                 "component `{}` holds {cur} relational/rule facts against {old} in base; answer `{}` with `sigil answer {} {} --kind DEFENDED --text <why>`",
                 c.comp, c.id, c.comp, c.id

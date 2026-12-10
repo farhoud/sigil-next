@@ -238,8 +238,8 @@ pub fn record_answer_with(
                 text.trim().chars().count()
             ));
         }
-        let cur = challenge::current_facts(&w, comp);
-        let st = base.as_ref().is_some_and(|b| stamped(text, &challenge::dropped_idents(&challenge::base_facts(&b.rows, comp), &cur)));
+        let cur = crate::weaken::current_facts(&w, comp);
+        let st = base.as_ref().is_some_and(|b| stamped(text, &crate::weaken::dropped_idents(&crate::weaken::base_facts(&b.rows, comp), &cur)));
         let a = Answer {
             comp: comp.into(),
             challenge: challenge.into(),
