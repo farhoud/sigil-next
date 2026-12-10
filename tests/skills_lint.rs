@@ -631,3 +631,12 @@ fn lint_skill_passes_minimal_valid_synthetic_skills() {
     assert_eq!(lint_skill(&minimal_valid_author(), SkillKind::Author, &surface), Vec::<String>::new());
     assert_eq!(lint_skill(&minimal_valid_review(), SkillKind::Review, &surface), Vec::<String>::new());
 }
+
+#[test]
+fn real_author_skill_passes_lint() {
+    let surface = parse_cli_surface(&load_main_rs());
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("skills/sigil-author.md");
+    let text = std::fs::read_to_string(&path).expect("read skills/sigil-author.md");
+    let errs = lint_skill(&text, SkillKind::Author, &surface);
+    assert_eq!(errs, Vec::<String>::new(), "skills/sigil-author.md lint failed: {errs:#?}");
+}
