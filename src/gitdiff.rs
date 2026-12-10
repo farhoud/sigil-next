@@ -73,9 +73,8 @@ fn parse_ranges(diff: &str) -> BTreeMap<String, LineSet> {
             cur = p.strip_suffix('\t').unwrap_or(p).strip_prefix("b/").filter(|p| !p.starts_with('"')).map(String::from);
         } else if line.starts_with("@@ ") {
             if let (Some(path), Some(h)) = (&cur, parse_hunk(line)) {
-                match out.entry(path.clone()).or_insert_with(|| LineSet::Hunks(vec![])) {
-                    LineSet::Hunks(v) => v.push(h),
-                    LineSet::All => {}
+                if let LineSet::Hunks(v) = out.entry(path.clone()).or_insert_with(|| LineSet::Hunks(vec![])) {
+                    v.push(h);
                 }
             }
         }

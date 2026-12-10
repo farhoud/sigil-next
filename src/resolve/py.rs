@@ -1,7 +1,7 @@
 //! Python import resolution (2B KTD3, KTD4): source roots from the nearest `pyproject.toml`, the specifier grammar the
 //! extractor emits (`a.b.c`, `M:n`, `.x:y`, `M:*`) and classification of what matches no file. Edges point at the
 //! imported module's own file only, never at its parent packages' `__init__.py` (KD9).
-use super::{dir_of, join, pyproject, pystd, Resolution, Resolver, Tail};
+use super::{dir_of, join, pyproject, pystd, under, Resolution, Resolver, Tail};
 use crate::extract::{FileFacts, Lang};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -36,7 +36,7 @@ pub fn declared_source_roots(root: &Path, files: &[String]) -> Vec<String> {
         let dir = dir_of(f);
         let mut roots: Vec<String> = rel.iter().filter_map(|r| join(dir, r)).collect();
         if rel.is_empty() {
-            roots.extend(join(dir, "src").filter(|s| files.iter().any(|f| f.strip_prefix(s.as_str()).is_some_and(|r| r.starts_with('/')))));
+            roots.extend(join(dir, "src").filter(|s| files.iter().any(|f| under(f, s))));
         }
         out.extend(roots.into_iter().filter(|r| !r.is_empty()));
     }

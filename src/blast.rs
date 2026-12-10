@@ -200,13 +200,13 @@ impl<'w> Index<'w> {
     }
 
     /// `(file, name)` of the defs of `file` whose identifiers hold every name in `need`.
-    fn mentioning(&self, file: &str, need: &[&str]) -> Vec<(String, String)> {
+    fn mentioning(&self, file: &str, need: &[&str]) -> Pairs {
         self.defs(file).iter().filter(|d| need.iter().all(|n| d.idents.contains(*n))).map(|d| (file.to_string(), d.name.clone())).collect()
     }
 
     /// The defs one step from `def` of `file`.
-    fn step(&self, file: &str, def: &str) -> Vec<(String, String)> {
-        let mut out: Vec<(String, String)> = self.mentioning(file, &[ident(def)]).into_iter().filter(|d| d.1 != def).collect();
+    fn step(&self, file: &str, def: &str) -> Pairs {
+        let mut out: Pairs = self.mentioning(file, &[ident(def)]).into_iter().filter(|d| d.1 != def).collect();
         for x in self.exposures(file, def) {
             let member: Vec<&str> = x.member.iter().map(|m| ident(m)).collect();
             for (i, local) in self.named.get(&(x.file.clone(), x.name.clone())).into_iter().flatten() {
@@ -232,14 +232,15 @@ impl<'w> Index<'w> {
         let mut queue: VecDeque<(String, String, usize)> = VecDeque::from([(file.to_string(), def.to_string(), 0)]);
         let (mut deps, mut truncated) = (vec![], false);
         'walk: while let Some((f, d, depth)) = queue.pop_front() {
-            for (nf, nd) in self.step(&f, &d) {
-                if seen.contains(&(nf.clone(), nd.clone())) {
+            for key in self.step(&f, &d) {
+                if seen.contains(&key) {
                     continue;
                 }
                 if seen.len() >= MAX_VISITED {
                     truncated = true;
                     break 'walk;
                 }
+                let (nf, nd) = key;
                 seen.insert((nf.clone(), nd.clone()));
                 deps.push(Dep { file: nf.clone(), name: nd.clone(), depth: depth + 1 });
                 queue.push_back((nf, nd, depth + 1));
@@ -252,7 +253,7 @@ impl<'w> Index<'w> {
 
 /// R16: the exported defs of `files` (those a file's exports name), sorted. With `explicit`, a file that has none
 /// contributes every def, so `--files src/cli.ts` on an export-less file still has roots.
-pub fn exported_roots(w: &World, files: &[String], explicit: bool) -> Vec<(String, String)> {
+pub fn exported_roots(w: &World, files: &[String], explicit: bool) -> Pairs {
     let mut out = vec![];
     for f in files {
         let Some(ff) = w.code.get(f) else { continue };

@@ -388,7 +388,7 @@ impl Cx<'_> {
             let alias = l.alias.unwrap_or_else(|| last.clone());
             let reexported = public && alias != "_";
             // A re-exported leaf binds no local name: the hop is followed through `reexports`.
-            let binds = if reexported || alias == "_" { vec![] } else { vec![(last.clone(), alias.clone())] };
+            let binds = if public || alias == "_" { vec![] } else { vec![(last.clone(), alias.clone())] };
             self.ff.imports.push(Imp { spec: spec.clone(), names: vec![last.clone()], binds, ..Default::default() });
             if reexported {
                 self.ff.reexports.push((qualified(chain, &alias), last, spec));

@@ -7,7 +7,7 @@
 //! [`detect_roots`] is the one function here that reads the filesystem, through the resolvers' manifest readers.
 use crate::extract::{extractor_for, py, Lang};
 use crate::resolve::cargo::Cargo;
-use crate::resolve::{join, py as py_resolve, ts as ts_resolve};
+use crate::resolve::{join, py as py_resolve, ts as ts_resolve, under};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -65,8 +65,9 @@ pub fn detect_roots(root: &Path, files: &[String]) -> Vec<SourceRoot> {
     by_dir.into_iter().map(|(dir, hint)| SourceRoot { dir, hint }).collect()
 }
 
-fn under(file: &str, dir: &str) -> bool {
-    file.strip_prefix(dir).is_some_and(|r| r.starts_with('/'))
+/// A first-level directory that may hold a component: not a test directory and not a fixture or asset directory.
+fn is_component_dir(d: &str) -> bool {
+    !TEST_DIRS.contains(&d) && !SKIP_DIRS.contains(&d)
 }
 
 /// PascalCase of the alphanumeric parts: `sigil-core` gives `SigilCore`.
@@ -111,8 +112,7 @@ pub fn derive(files: &[String], detected: &[SourceRoot], workspace: &str) -> Vec
         if has_code("src") {
             roots.push(("src".into(), None));
         } else {
-            let tops: BTreeSet<&str> =
-                code.iter().filter_map(|f| f.split_once('/').map(|x| x.0)).filter(|d| !TEST_DIRS.contains(d) && !SKIP_DIRS.contains(d)).collect();
+            let tops: BTreeSet<&str> = code.iter().filter_map(|f| f.split_once('/').map(|x| x.0)).filter(|d| is_component_dir(d)).collect();
             roots.extend(tops.into_iter().map(|d| (d.to_string(), None)));
             loose = code.iter().any(|f| !f.contains('/'));
         }
@@ -122,7 +122,7 @@ pub fn derive(files: &[String], detected: &[SourceRoot], workspace: &str) -> Vec
         let parent = raw.len();
         raw.push(Raw { name: root_name(dir, hint.as_deref(), workspace), scope: format!("{dir}/**"), root: dir.clone(), parent: None });
         let subs: BTreeSet<&str> = code.iter().filter(|f| under(f, dir)).filter_map(|f| f[dir.len() + 1..].split_once('/').map(|x| x.0)).collect();
-        for d in subs.into_iter().filter(|d| !TEST_DIRS.contains(d) && !SKIP_DIRS.contains(d)) {
+        for d in subs.into_iter().filter(|d| is_component_dir(d)) {
             let sub = format!("{dir}/{d}");
             if roots.iter().any(|(r, _)| *r == sub) {
                 continue; // a nested root is its own component

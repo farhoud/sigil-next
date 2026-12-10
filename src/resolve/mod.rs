@@ -17,6 +17,11 @@ pub(super) fn dir_of(file: &str) -> &str {
     file.rsplit_once('/').map(|x| x.0).unwrap_or("")
 }
 
+/// Whether `file` lies strictly below `dir`: a path-segment prefix, so `src` holds `src/a.ts` but not `srcs/a.ts`.
+pub(super) fn under(file: &str, dir: &str) -> bool {
+    file.strip_prefix(dir).is_some_and(|r| r.starts_with('/'))
+}
+
 /// `dir/rel` with `.`, `..` and empty segments folded; `None` when it climbs above the repo root.
 pub(super) fn join(dir: &str, rel: &str) -> Option<String> {
     let mut seg: Vec<&str> = dir.split('/').filter(|s| !s.is_empty()).collect();

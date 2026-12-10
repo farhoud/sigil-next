@@ -6,6 +6,7 @@ use crate::extract::LoadOpts;
 use crate::kernel::{symbols, World};
 use crate::lock;
 use crate::store::{binding_shape, read_jsonl, upsert, Binding, Store};
+use sigil_core::language::workspace::CONFIG_PATH;
 use std::path::Path;
 use std::time::Duration;
 
@@ -20,8 +21,8 @@ pub struct Waived {
 /// Validate in the order the requirements fix (component, symbol, group), then write one `Waives` row. Every failure is an
 /// `Err` and writes nothing, and a missing config fails before the lock so no `.sigil/` is created.
 pub fn waive(root: &Path, comp: &str, sym: &str, group: &str, wait: Duration, opts: &LoadOpts) -> Result<Waived, String> {
-    if !root.join(".sigil/config.json").is_file() {
-        return Err("no .sigil/config.json here: run `sigil init` first".into());
+    if !root.join(CONFIG_PATH).is_file() {
+        return Err(format!("no {CONFIG_PATH} here: run `sigil init` first"));
     }
     let _lock = lock::acquire(root, wait)?;
     let w = World::load_with_opts(root, opts)?;
@@ -53,8 +54,7 @@ pub fn waive(root: &Path, comp: &str, sym: &str, group: &str, wait: Duration, op
         }
     }
     binding_shape(&row)?;
-    let dup = row.clone();
-    upsert(&path, row.clone(), |r| *r == dup, |_| true)?;
+    upsert(&path, row.clone(), |r| *r == row, |_| true)?;
     Ok(Waived { row, added: true })
 }
 

@@ -1,6 +1,6 @@
 //! TypeScript/JS resolution: relative specifiers, `tsconfig.json` `baseUrl` and `paths` (nearest config, `extends`
 //! chains followed), and package classification for the rest (2A KTD5).
-use super::{dir_of, join, jsonc, Resolution, Resolver, Tail};
+use super::{dir_of, join, jsonc, under, Resolution, Resolver, Tail};
 use crate::extract::ts::EXTS;
 use crate::extract::{FileFacts, Lang};
 use serde_json::Value;
@@ -88,14 +88,12 @@ fn load_config(root: &Path, rel: &str, depth: usize, seen: &mut BTreeSet<String>
 /// is set, else a `baseUrl` that is a proper subdirectory of the config's directory (a `baseUrl` of `.` is a resolution anchor, not
 /// a source root), else the config's `src/` when it holds files. Sorted; a root that is the repository root is not returned.
 pub fn source_roots(root: &Path, files: &[String]) -> Vec<String> {
-    let dirs: BTreeSet<&str> = files.iter().map(|f| dir_of(f)).collect();
-    let has_files_under = |d: &str| files.iter().any(|f| f.strip_prefix(d).is_some_and(|r| r.starts_with('/')));
     let mut out = BTreeSet::new();
     for f in files.iter().filter(|f| f.rsplit('/').next() == Some("tsconfig.json")) {
         let Some(eff) = load_config(root, f, 0, &mut BTreeSet::new()) else { continue };
         let dir = dir_of(f);
-        let proper = |b: &String| !b.is_empty() && (dir.is_empty() || b.strip_prefix(dir).is_some_and(|r| r.starts_with('/')));
-        let src = join(dir, "src").filter(|s| dirs.contains(s.as_str()) || has_files_under(s));
+        let proper = |b: &String| !b.is_empty() && (dir.is_empty() || under(b, dir));
+        let src = join(dir, "src").filter(|s| files.iter().any(|f| under(f, s)));
         if let Some(r) = eff.root_dir.or(eff.base_url.filter(proper)).or(src) {
             if !r.is_empty() {
                 out.insert(r);
