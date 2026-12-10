@@ -1,6 +1,7 @@
 //! `sigil brief` (Risk-First, zero composite scores) and `sigil answer` (TTY-gated human ownership ledger).
-use crate::base::Base;
+use crate::base::{Base, BaseSpec};
 use crate::challenge::{self, Challenge};
+use crate::gitdiff::GitDiff;
 use crate::kernel::{check_with_base, rule_fp, stamped, Opts, World};
 use crate::store::{read_jsonl, write_jsonl, Answer, Binding, Fact, Store};
 use std::collections::{BTreeMap, BTreeSet};
@@ -12,6 +13,8 @@ pub struct BriefOpts {
     pub files: Vec<String>,
     /// Previous workspace snapshot for Diff Mode: a directory or a git ref (an unresolvable base is an error).
     pub base: Option<String>,
+    /// `--git-diff`: the resolved base commit and touched files; the base is then that commit and `base` is unset.
+    pub git_diff: Option<GitDiff>,
 }
 
 /// The Red Box: one line, introduced by `!! SPEC EROSION`, listing each weakening kind with its count. The two pinned labels
@@ -65,8 +68,12 @@ fn growth_line(w: &World, base: &Base) -> Result<Option<String>, String> {
 }
 
 pub fn brief(w: &World, o: &BriefOpts) -> Result<String, String> {
-    let base = o.base.as_deref().map(|b| Base::open(&w.root, b, &w.design)).transpose()?;
-    let rep = check_with_base(w, &Opts { design_only: w.code.is_empty(), base: o.base.clone(), ..Default::default() }, base.as_ref())?;
+    let base = match (&o.git_diff, &o.base) {
+        (Some(g), _) => Some(Base::read(&w.root, BaseSpec::Rev(g.base_rev.clone()), &w.design)?),
+        (None, Some(b)) => Some(Base::open(&w.root, b, &w.design)?),
+        _ => None,
+    };
+    let rep = check_with_base(w, &Opts { design_only: w.code.is_empty(), ..Default::default() }, base.as_ref())?;
     let mut s = String::new();
     if let Some(b) = &base {
         if let Some(rb) = red_box(w, b, &rep) {
@@ -76,13 +83,21 @@ pub fn brief(w: &World, o: &BriefOpts) -> Result<String, String> {
             s += &g;
         }
     }
+    // Hotspot and decision selection: `--files`, then `--component`, then the diff's touched files, then every code file. Only
+    // files with extracted facts are selected, and an empty selection stays empty (a diff that touches no code file
+    // never falls back to every file).
     let sel: Vec<String> = if !o.files.is_empty() {
         o.files.clone()
     } else if let Some(c) = &o.comp {
         w.comp_files(c).into_iter().cloned().collect()
+    } else if let Some(g) = &o.git_diff {
+        g.touched.clone()
     } else {
         w.code.keys().cloned().collect()
-    };
+    }
+    .into_iter()
+    .filter(|f| w.code.contains_key(f))
+    .collect();
     // Blast radius: reverse transitive importers of each selected file.
     let mut rev: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for (f, ff) in &w.code {
@@ -106,6 +121,9 @@ pub fn brief(w: &World, o: &BriefOpts) -> Result<String, String> {
         .collect();
     hot.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(b.1)));
     s += "## Blast-radius hotspots (reverse import closure; no call graph in the spike)\n";
+    if let Some(g) = o.git_diff.as_ref().filter(|g| !g.deleted.is_empty()) {
+        s += &format!("deleted since base: {}\n", g.deleted.join(", "));
+    }
     for (n, f) in hot.iter().take(5) {
         s += &format!("- {f}: {n} dependent file(s), {} def(s)\n", w.code[*f].defs.len());
     }
@@ -148,7 +166,8 @@ pub fn brief(w: &World, o: &BriefOpts) -> Result<String, String> {
     s += &shown.join("\n");
     s += if shown.is_empty() { "none\n" } else { "\n" };
     // Tag-linked decisions: only `decisions` facets sharing a Tag with the touched facets/symbols.
-    let touched: BTreeSet<(String, String)> = if o.files.is_empty() {
+    let by_files = !o.files.is_empty() || (o.git_diff.is_some() && o.comp.is_none());
+    let touched: BTreeSet<(String, String)> = if !by_files {
         o.comp
             .iter()
             .flat_map(|c| w.design.comp(c))

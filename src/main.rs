@@ -18,8 +18,8 @@ impl Args {
     }
     /// Positional args: everything that is neither a `--flag` nor the value of a value-taking flag.
     fn pos(&self) -> Vec<String> {
-        const WITH_VAL: [&str; 11] =
-            ["--root", "--base", "--scope", "--component", "--kind", "--text", "--apply", "--files", "--format", "--report", "--ingest"];
+        const WITH_VAL: [&str; 12] =
+            ["--root", "--base", "--scope", "--component", "--kind", "--text", "--apply", "--files", "--format", "--report", "--ingest", "--git-diff"];
         let mut out = vec![];
         let mut skip = false;
         for a in &self.0 {
@@ -38,6 +38,13 @@ impl Args {
 /// One diagnostic as a text line: severity, code, location, message.
 fn diag_line(d: &sigil::Diag) -> String {
     format!("{:<5} {:<22} {:<28} {}", format!("{:?}", d.sev), d.code, d.at, d.msg)
+}
+
+/// `--git-diff` belongs to `brief`: `check` and `answer` keep `--base`, so a script cannot believe a diff selection applied.
+fn reject_git_diff(a: &Args, cmd: &str) {
+    if a.flag("--git-diff") {
+        die(&format!("--git-diff is a `brief` option; `{cmd}` takes --base <dir-or-ref>"));
+    }
 }
 
 fn die(m: &str) -> ! {
@@ -73,6 +80,7 @@ fn main() {
             }
         }
         "check" => {
+            reject_git_diff(&a, "check");
             let w = kernel::World::load_with_opts(&root, &opts).unwrap_or_else(|e| die(&e));
             let o = kernel::Opts { design_only: a.flag("--design-only"), strict: a.flag("--strict"), gate: a.flag("--gate"), base: a.val("--base") };
             if o.gate && o.base.is_none() {
@@ -120,6 +128,7 @@ fn main() {
             }
         }
         "answer" => {
+            reject_git_diff(&a, "answer");
             let p = a.pos();
             let (Some(c), Some(ch), Some(k)) = (p.first(), p.get(1), a.val("--kind")) else {
                 die("usage: sigil answer <Comp> <challenge> --kind DEFENDED|FIXED|ACCEPTED-RISK|REFUTED [--text ..] [--base <dir-or-ref>]")
@@ -141,9 +150,18 @@ fn main() {
             }
         }
         "brief" => {
+            // `--git-diff` is validated and resolved before `World::load`, which writes `.sigil/cache/ast.json`: an argument
+            // error must leave every file untouched.
+            let git_diff = a.flag("--git-diff").then(|| {
+                let Some(range) = a.val("--git-diff") else { die("--git-diff needs a revision or range (<ref>, <A>.., <A>..HEAD, <A>..., <A>...HEAD)") };
+                if a.flag("--base") {
+                    die("--git-diff and --base cannot be combined: --git-diff reads the base from git, --base names a directory or ref directly");
+                }
+                sigil::gitdiff::GitDiff::resolve(&root, &range).unwrap_or_else(|e| die(&e))
+            });
             let w = kernel::World::load_with_opts(&root, &opts).unwrap_or_else(|e| die(&e));
             let files = a.val("--files").map(|f| f.split(',').map(String::from).collect()).unwrap_or_default();
-            match brief::brief(&w, &brief::BriefOpts { comp: a.val("--component"), files, base: a.val("--base") }) {
+            match brief::brief(&w, &brief::BriefOpts { comp: a.val("--component"), files, base: a.val("--base"), git_diff }) {
                 Ok(s) => print!("{s}"),
                 Err(e) => die(&e),
             }
