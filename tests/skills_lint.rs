@@ -640,3 +640,12 @@ fn real_author_skill_passes_lint() {
     let errs = lint_skill(&text, SkillKind::Author, &surface);
     assert_eq!(errs, Vec::<String>::new(), "skills/sigil-author.md lint failed: {errs:#?}");
 }
+
+#[test]
+fn real_review_skill_passes_lint() {
+    let surface = parse_cli_surface(&load_main_rs());
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("skills/sigil-review.md");
+    let text = std::fs::read_to_string(&path).expect("read skills/sigil-review.md");
+    let errs = lint_skill(&text, SkillKind::Review, &surface);
+    assert_eq!(errs, Vec::<String>::new(), "skills/sigil-review.md lint failed: {errs:#?}");
+}
