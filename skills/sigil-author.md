@@ -7,7 +7,7 @@ description: Author compact contract-level .sigil designs and compile them to IR
 
 ## 1. Authoring `.sigil` Designs
 - Write one `.sigil` file per component (`component Name { ... }`), compact and contract-level.
-- Sections in order (each at most once): required `goal` and `interface`; optional `state`, `logic`, `constraints`, `cases`, `decisions`.
+- Sections MUST appear in exact order (each at most once): `goal` (required), `state`, `logic`, `constraints`, `cases`, `interface` (required), `decisions`.
 - Imports sit at file top: `@file.sigil from Comp import { tag one, tag two }`. Every imported tag must appear in prose.
 - Define tags with `*tag name*`. Never define a local tag with the same spelling as an imported tag.
 - Write one architectural fact per blank-line-separated paragraph; keep lines under 79 chars.
@@ -16,9 +16,10 @@ description: Author compact contract-level .sigil designs and compile them to IR
 - Run `sigil fmt`, then `sigil check --design-only` (pre-sync `IrStale` errors are expected before syncing).
 
 ## 2. Sync Loop (`sigil sync`)
-1. Run `sigil sync --pack` to get a pack ID and handles (`f1..`, `b1..`).
-2. Answer every handle in the pack and pipe valid JSON to `sigil sync --apply -` (never write payload files under `.sigil/`):
+1. Run `sigil sync --pack` to get a pack ID and handles (`f1`, `f2`, ..., `b1`, `b2`, ...).
+2. Answer every handle in the pack and pipe JSON to `sigil sync --apply -` (never write files under `.sigil/`):
    `printf '%s' '{"pack_id":"<ID>","items":[...]}' | sigil sync --apply -`
+   - `"handle"` MUST be the exact short token (`"f1"`, `"b1"`) starting each pack line — never a component name or facet key.
 3. Repeat from step 1 until the header reads `this pack: 0` and prints `DONE`.
    - Stop ONLY on `this pack: 0` / `DONE`, never on `after this pack: 0`.
    - If apply reports stale handles in `retry`, fetch a new pack and retry only those handles.
@@ -36,15 +37,17 @@ Protected `P`: `{"Comp":"C"}` | `{"Tag":{"comp":"C","tag":"t"}}`.
 - `{"Imports":{"subject":"S","target":{"Tag":{"comp":"C","tag":"t"}}}}`
 - `{"OnlyImporter":{"of":P,"allowed":["A"],"declared_in":"D"}}`
 - `{"Exposes":{"tag":"t"}}` (for `interface` facets defining `*t*`)
-- `{"Claim":{"tag":"t"}}` (for `state` facets)
-- `{"Rule":{"id":"r_slug","tag":"t","summary":"concise testable rule"}}`
+- `{"Claim":{"tag":"t"}}` (for `state` facets claiming `*t*`)
+- `{"Rule":{"id":"r_slug","tag":"t","summary":"concise testable invariant"}}`
 
-## 4. Fact Rules (Zero Rejections, Zero Bloat)
+## 4. Fact Rules (Zero Rejections, High Precision, Zero Bloat)
 - A `Tag` target is legal ONLY inside `Imports` (and `Imports` accepts ONLY a `Tag` target).
+- Vocabulary mentions in prose (and `tags=[...]` annotations) are NOT `Imports` or `Depends`. Emit `Imports` ONLY when prose explicitly states that a component imports or calls a named entry/tag of another component.
+- When one facet states a boundary across multiple subjects or targets (e.g. `A and B`, `X or Y`), emit one fact for EACH subject/target pair — never drop the second one.
 - Every `Comp` name in any fact must be an exact declared component name; never invent component names.
 - `Pkg` and `Path` evidence rule: a `Pkg` or `Path` target must appear verbatim in that facet's own prose, fence, or `@import` lines; sibling facets never count. Never fabricate `Pkg` or `Path` targets.
-- Emit `Rule` ONLY for a concrete behavioral invariant a test could assert. Never paraphrase vague quality wishes or background prose into a `Rule`.
-- Only emit relational facts (`Kernel`, `Forbids`, `Allows`, `ClosedDeps`, `Acyclic`, `Depends`, `Imports`, `OnlyImporter`) explicitly stated by that facet's prose; never infer extra relations.
+- Emit `Rule` ONLY for a concrete, verifiable invariant a unit test can directly assert (such as an exclusion invariant, ordering law, or strict numeric bound). Never emit `Rule` for vague quality wishes, subjective goals, background prose, illustrative cases, or boundaries already captured by relational facts.
+- Only emit relational facts explicitly stated by that facet's prose; never infer extra relations.
 - When a facet has no formalizable facts, omit `facts` (or pass `"facts":[]`) and set `"unformalized"` to one closed code: `"background_prose"`, `"illustrative_case"`, or `"non_import_ops"`. Never combine non-empty `facts` with `unformalized`.
 
 ## 5. Bindings, Rules & Waivers

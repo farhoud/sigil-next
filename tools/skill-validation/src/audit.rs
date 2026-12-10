@@ -146,13 +146,13 @@ fn is_sync_pack_cmd(cmd: &str) -> bool {
 }
 
 fn extract_rejected_entries(output: &str) -> Vec<(String, String)> {
-    // Tool output may wrap the JSON line with command status text; locate each JSON object line.
+    // Tool output may wrap the JSON object with command status or `STDOUT: ` prefixes.
     for line in output.lines() {
-        let trimmed = line.trim();
-        if !trimmed.starts_with('{') {
+        let Some(brace) = line.find('{') else {
             continue;
-        }
-        if let Ok(v) = serde_json::from_str::<Value>(trimmed)
+        };
+        let slice = line[brace..].trim();
+        if let Ok(v) = serde_json::from_str::<Value>(slice)
             && let Some(arr) = v.get("rejected").and_then(Value::as_array)
         {
             let mut entries = Vec::new();
@@ -169,6 +169,13 @@ fn extract_rejected_entries(output: &str) -> Vec<(String, String)> {
         }
     }
     Vec::new()
+}
+
+fn output_has_apply_json(output: Option<&str>) -> bool {
+    let Some(out) = output else {
+        return false;
+    };
+    out.contains("\"PackStale\"") && out.contains("\"committed\"") && out.contains("\"rejected\"")
 }
 
 fn classify_rejection(counts: &mut RejectionCounts, handle: String, reason: String) {
@@ -231,7 +238,7 @@ pub fn audit_log(stage: Stage, log: &ParsedLog) -> AuditReport {
                 if contains_sigil_answer(cmd) {
                     rep.violations.push(format!("step {step}: forbidden `sigil answer` invocation: {cmd}"));
                 }
-                if is_sync_apply_cmd(cmd) {
+                if is_sync_apply_cmd(cmd) || output_has_apply_json(tc.output.as_deref()) {
                     rep.apply_rounds += 1;
                     if let Some(ref out) = tc.output {
                         for (h, r) in extract_rejected_entries(out) {
@@ -392,5 +399,19 @@ mod tests {
         assert!(!rep.completed);
         assert!(!rep.passed(), "truncated log must not pass");
         assert!(rep.violations.iter().any(|v| v.contains("incomplete")));
+    }
+
+    #[test]
+    fn prefixed_apply_json_output_still_counts_rounds_and_rejections() {
+        let log = parse_log(concat!(
+            "{\"event\":\"init\",\"init\":{\"model\":\"m\",\"tools\":[]}}\n",
+            "{\"event\":\"step_update\",\"step_update\":{\"state\":\"DONE\",\"step_type\":\"tool\",\"tool_name\":\"run_command\",\"tool_info\":{\"name\":\"run_command\",\"parameters\":{\"CommandLine\":\"python3 -c 'run_apply()'\"},\"output\":\"EXIT: 1\\nSTDOUT: {\\\"PackStale\\\":[],\\\"committed\\\":[],\\\"rejected\\\":[[\\\"f1\\\",\\\"FabricatedTarget: bad\\\"]],\\\"retry\\\":[]}\\n\"}}}\n",
+            "{\"event\":\"step_update\",\"step_update\":{\"state\":\"DONE\",\"step_type\":\"tool\",\"tool_name\":\"run_command\",\"tool_info\":{\"name\":\"run_command\",\"parameters\":{\"CommandLine\":\"sigil sync --pack\"},\"output\":\"sigil sync pack 00 | this pack: 0 handles\\nDONE\\n\"}}}\n",
+            "{\"event\":\"result\",\"result\":{\"status\":\"SUCCESS\",\"response\":\"ok\"}}\n"
+        ));
+        let rep = audit_log(Stage::Stage2, &log);
+        assert_eq!(rep.apply_rounds, 1);
+        assert_eq!(rep.rejections.fabricated_target, 1);
+        assert!(!rep.passed());
     }
 }

@@ -1,0 +1,20 @@
+diff --git a/.sigil/bindings/Rooms.jsonl b/.sigil/bindings/Rooms.jsonl
+index 525d57b..cbed266 100644
+--- a/.sigil/bindings/Rooms.jsonl
++++ b/.sigil/bindings/Rooms.jsonl
+@@ -1 +1,2 @@
+ {"kind":"Implements","comp":"Rooms","tag":"archived room mark","sym":"src/rooms.ts::markRoomArchived","h":"313de9f3"}
++{"kind":"Waives","comp":"Rooms","sym":"src/rooms.ts::markRoomArchived","group":"legacy"}
+diff --git a/.sigil/config.json b/.sigil/config.json
+index eb82780..54a177b 100644
+--- a/.sigil/config.json
++++ b/.sigil/config.json
+@@ -5,7 +5,7 @@
+   "tools": {
+     "sigil": {
+       "components": {
+-        "Booking": { "scope": ["src/booking.ts"], "strict": true },
++        "Booking": { "scope": ["src/booking.ts"], "strict": false },
+         "Rooms": { "scope": ["src/rooms.ts"] }
+       }
+     }
