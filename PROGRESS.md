@@ -1,7 +1,7 @@
 # Sigil v2 Implementation Progress
 
 **Spec Baseline:** [DESIGN.md](./DESIGN.md) v0.6 · [OLOG.md](./OLOG.md) v0.6 · [PROBLEM.md](./PROBLEM.md) (v0.6) · [VALIDATION_REPORT.md](./VALIDATION_REPORT.md)  
-**Current Stage:** Phase 1A, 1B and **Phase 2 (2A, 2B, 2C) Done** (640 tests green at the end of 2C); **Phase 3A Done** (675 tests green, 1 ignored, clippy `-D warnings` clean); **Phase 3B Planned & Reviewed** — ready for Phase 3B implementation  
+**Current Stage:** Phase 1A, 1B and **Phase 2 (2A, 2B, 2C) Done** (640 tests green at the end of 2C); **Phase 3A Done** (681 tests green, 1 ignored, clippy `-D warnings` & `cargo fmt` clean); **Phase 3B Planned & Reviewed** — ready for Phase 3B implementation  
 **Last Updated:** 2026-12-10
 
 > **Update Protocol:** Check off `[x]` only after code + tests land and pass `cargo test` and `cargo clippy --all-targets -- -D warnings`. Record exact test counts and command evidence in the [Session Log](#session-log).
@@ -18,7 +18,7 @@
 | **Phase 2A** | `Extractor`/`Resolver` Two-Stage Layer, TS Completion & Rust Extractor | **Done** (branch `feat/sigil-core-frontend`) | [2A Plan](./docs/plans/2026-12-08-1036-feat-sigil-extraction-layer-ts-rust-plan.md) (`U1–U9`, `KTD1–KTD14`, `ce-doc-review` passed); AE1–AE8 each with a passing test; 465 tests, clippy clean; only the two `.each` tests named in KD11 changed an expectation |
 | **Phase 2B** | Python Extractor, Racily-Clean `ast.json` Cache & Brownfield Stress Gate | **Done** (branch `feat/sigil-core-frontend`) | [2B Plan](./docs/plans/2026-12-08-1044-feat-sigil-python-cache-stress-plan.md) (`U1–U9`, `AE1–AE11`, `ce-doc-review` passed); AE1–AE11 each with a passing test; 548 tests, clippy clean; Target A in the default run, Target B (Hono `v5.0.0`) run once |
 | **Phase 2C** | Executable Test Proof Wrapper (`sigil test -- <cmd>`) & 21-Code Gate | **Done** (branch `feat/sigil-core-frontend`) | [2C Plan](./docs/plans/2026-12-08-1048-feat-sigil-test-runner-proofs-plan.md) (`U1–U9`, `KTD1–KTD18`, reviewed & finalized); AE1–AE15 each with a passing test; 640 tests, clippy clean; live `cargo test` on a temp workspace |
-| **Phase 3A** | Remove `catch_swallow`/`ChallengeOpen`, Shared Base Reader, Contract/Config Anti-Tampering & `brief --git-diff` | **Done** (branch `feat/sigil-core-frontend`) | [3A Plan](./docs/plans/2026-12-09-2006-feat-sigil-contract-integrity-diff-review-plan.md) (`U1–U7`, `KTD1–KTD12`); AE1–AE14 each with a passing test; 675 tests, clippy clean; 20-code v0.1 gate in `tests/diagnostics.rs` |
+| **Phase 3A** | Remove `catch_swallow`/`ChallengeOpen`, Shared Base Reader, Contract/Config Anti-Tampering & `brief --git-diff` | **Done** (branch `feat/sigil-core-frontend`) | [3A Plan](./docs/plans/2026-12-09-2006-feat-sigil-contract-integrity-diff-review-plan.md) (`U1–U7`, `KTD1–KTD12` + hardening); AE1–AE14 + review #1/#3 each with a passing test; 681 tests, clippy clean; 20-code v0.1 gate in `tests/diagnostics.rs` |
 | **Phase 3B** | `sigil init [--from-map]`, `sigil ratchet --from-map`, `sigil waive` & Symbol-Level `brief --blast` | **Planned** | [3B Plan](./docs/plans/2026-12-09-2014-feat-sigil-cli-completion-blast-plan.md) (`U1–U9`, `KTD1–KTD12`, `ce-doc-review` passed) |
 | **Phase 4** | 2 Stateless Anti-Slop Skills (`<80` lines) & Self-Hosting Dogfood | **Not Started** | Real-LLM unseen-design compile + `sigil check` green on `sigil-v2` itself |
 
@@ -145,6 +145,12 @@
 
 ## Session Log
 
+- **2026-12-10 — Phase 3A hardening follow-up (closed review findings #1 & #3 + Red Box unrun test):**
+  - Closed both open adversarial review findings from run `20261210-152536-9205363b` with zero new diagnostic codes and zero new `answers/` families:
+    - **#1 (deleted/renamed component):** `Base::read_labeled` (`src/base.rs`) now also lists `.sigil/ir/*.jsonl` from the base (directory or `git ls-tree <id>:./.sigil/ir`), and `weaken::compute` populates `removed_comps` for any base component with ≥1 base erosion fact (or a config-only component removed from both design and config) absent from `now.comps`; `kernel::check` emits unwaivable `FactsHollowed` at `<Comp>:removed` (`Warn` locally, `Err` under `--gate`, cleared by advancing `--base` with no orphan `answers/` row), and `brief` Red Box counts `components removed`.
+    - **#3 (scope theft):** Added `CompCfg::matches` (`src/config.rs`) and `Now::shadowed` (`src/weaken.rs`); `reassigned_files` fires `ConfigChange { key: "reassigned", .. }` under `erosion:<Comp>` whenever a current code file owned by `<Comp>` in `base.config` still matches `<Comp>`'s own `scope`/`exclude` yet is now owned by another component (pre-existing nested scopes never fire); `Now::code_fp` hashes non-empty shadowed files so stealing a second file reopens the sign-off while adding a normal owned file does not; `brief` Red Box counts `config scope reassigned`.
+    - Added positive Red Box test coverage for `linked tests unrun` alongside `components removed` and `config scope reassigned` in `tests/brief_review.rs`, and updated `DESIGN.md` and `OLOG.md`.
+  - Evidence: `cargo test --workspace` → **681 passed, 0 failed, 1 ignored**; `cargo clippy --workspace --all-targets -- -D warnings` and `cargo fmt --check` clean.
 - **2026-12-10 — Phase 3A code review (full spine, `mode:agent`) — two open decisions for the architect:**
   - Review run `20261210-152536-9205363b`: verdict Ready with fixes. Fixed in `c3028d5`: a lost `ClosedDeps`, `OnlyImporter` or `Acyclic` now fires the facts-dropped kind even when an unrelated fact keeps the count equal (#2), and the Red Box `config exports narrowed` and `STAMPED answers` counters are asserted (#5).
   - **Open, plan non-goals that still let `check --gate --base` pass silently (validator-confirmed, reproduced):** (#1) a component renamed or deleted from the design is not checked (R8/AE6), so its `Forbids`/`ClosedDeps`/`Rules` vanish with no signal; (#3) an added `scope` glob on another component moves a file out of a guarded component (R10/KD7, globs compared as strings). Both need a plan amendment before any code change; Phase 3B or a 3A follow-up should decide.

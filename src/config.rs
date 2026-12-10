@@ -23,6 +23,13 @@ pub struct CompCfg {
     pub strict: Strict,
 }
 
+impl CompCfg {
+    /// Whether `path` matches this component's own `scope` globs without hitting its `exclude` globs.
+    pub fn matches(&self, path: &str) -> bool {
+        !self.exclude.iter().any(|e| glob(e).is_match(path)) && self.scope.iter().any(|p| glob(p).is_match(path))
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Config {
     pub name: String,

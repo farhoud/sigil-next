@@ -10,10 +10,10 @@ use crate::config::Config;
 use crate::design::Design;
 use crate::kernel::World;
 use crate::store::{binding_shape, parse_jsonl_lines, Binding, IrRow, RatchetEntry};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-/// Stored rows of the base by `(comp, key)`, for the components of the current design.
+/// Stored rows of the base by `(comp, key)` across the current design and any `.sigil/ir/*.jsonl` present in the base.
 pub type BaseRows = BTreeMap<(String, String), IrRow>;
 
 /// What `--base` names: a directory, or a git commit (already resolved to its id).
@@ -91,10 +91,16 @@ impl Base {
 
     fn read_labeled(root: &Path, spec: BaseSpec, label: &str, design: &Design) -> Result<Base, String> {
         let mut b = Base { spec, label: label.into(), root: root.into(), rows: BTreeMap::new(), bindings: vec![], ratchet: BTreeMap::new(), config: None };
-        for c in design.comps() {
-            let (rows, _) = parse_jsonl_lines::<IrRow>(&b.text(&format!(".sigil/ir/{}.jsonl", c.name))?.unwrap_or_default());
-            b.rows.extend(rows.into_iter().map(|(_, row)| ((c.name.clone(), row.key.clone()), row)));
-            let (bindings, _) = parse_jsonl_lines::<Binding>(&b.text(&format!(".sigil/bindings/{}.jsonl", c.name))?.unwrap_or_default());
+        let mut comps: BTreeSet<String> = design.comps().map(|c| c.name.clone()).collect();
+        for name in b.list_dir(".sigil/ir")? {
+            if let Some(stem) = name.strip_suffix(".jsonl") {
+                comps.insert(stem.to_string());
+            }
+        }
+        for c in comps {
+            let (rows, _) = parse_jsonl_lines::<IrRow>(&b.text(&format!(".sigil/ir/{c}.jsonl"))?.unwrap_or_default());
+            b.rows.extend(rows.into_iter().map(|(_, row)| ((c.clone(), row.key.clone()), row)));
+            let (bindings, _) = parse_jsonl_lines::<Binding>(&b.text(&format!(".sigil/bindings/{c}.jsonl"))?.unwrap_or_default());
             b.bindings.extend(bindings.into_iter().map(|(_, x)| x).filter(|x| binding_shape(x).is_ok()));
         }
         if let Some(t) = b.text(".sigil/ratchet.lock")? {
@@ -123,6 +129,37 @@ impl Base {
                     Ok(None)
                 } else {
                     Err(format!("--base {}: `git show` of {rel} failed: {}", self.label, String::from_utf8_lossy(&o.stderr).trim()))
+                }
+            }
+        }
+    }
+
+    /// Filenames directly inside `rel` in the base, or empty when `rel` is absent.
+    fn list_dir(&self, rel: &str) -> Result<Vec<String>, String> {
+        match &self.spec {
+            BaseSpec::Dir(d) => match std::fs::read_dir(d.join(rel)) {
+                Ok(rd) => {
+                    let mut v: Vec<String> = rd.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+                    v.sort();
+                    Ok(v)
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
+                Err(e) => Err(format!("--base {}: cannot list {rel}: {e}", self.label)),
+            },
+            BaseSpec::Rev(id) => {
+                let o = git(&self.root, &["ls-tree", "--name-only", "-z", &format!("{id}:./{rel}")])
+                    .map_err(|e| format!("--base {}: cannot run git: {e}", self.label))?;
+                if o.status.success() {
+                    let mut v: Vec<String> = String::from_utf8_lossy(&o.stdout).split('\0').filter(|p| !p.is_empty()).map(String::from).collect();
+                    v.sort();
+                    Ok(v)
+                } else {
+                    let err = String::from_utf8_lossy(&o.stderr);
+                    if err.contains("Not a valid object name") || err.contains("does not exist in") || err.contains("exists on disk, but not in") {
+                        Ok(vec![])
+                    } else {
+                        Err(format!("--base {}: `git ls-tree` of {rel} failed: {}", self.label, err.trim()))
+                    }
                 }
             }
         }

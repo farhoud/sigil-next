@@ -239,3 +239,31 @@ fn the_red_box_counts_a_narrowed_exports_surface_and_a_stamped_answer_and_names_
     let line = red_box(&out)[0].to_string();
     assert!(line.contains("STAMPED answers 1"), "an answer citing nothing it dropped is counted: {line}");
 }
+
+#[test]
+fn the_red_box_counts_removed_components_scope_reassignment_and_unrun_tests() {
+    let ws = rooms_base("rb-hardening");
+    ws.write("src/rooms/hack.ts", "export const hack = 1;\n");
+    ws.write("src/rooms/impl.test.ts", "import { it } from 'vitest';\nit('checks rule', () => {});\n");
+    let tested = json!({"kind": "TestedBy", "comp": "Rooms", "rule": "r_rooms", "test": "src/rooms/impl.test.ts::checks rule"});
+    ws.write(".sigil/bindings/Rooms.jsonl", &(tested.to_string() + "\n"));
+    let dir = dir_copy(&ws, "rb-hardening");
+    ws.commit("base");
+
+    // Delete Calendar from design + config, and steal src/rooms/hack.ts into Tmp.
+    let d = ws.read("app.sigil");
+    ws.write("app.sigil", &d[..d.rfind("component Calendar").unwrap()]);
+    std::fs::remove_file(ws.root.join(".sigil/ir/Calendar.jsonl")).unwrap();
+    rooms_set_config(&ws, &|v| {
+        let comps = v["tools"]["sigil"]["components"].as_object_mut().unwrap();
+        comps.remove("Calendar");
+        comps.insert("Tmp".into(), json!({"scope": ["src/rooms/hack.ts"], "strict": false}));
+    });
+    for b in ["HEAD", dir.as_str()] {
+        let out = brief(&ws, &["--base", b]);
+        let line = red_box(&out)[0].to_string();
+        for want in ["components removed 1", "config scope reassigned 1", "linked tests unrun 1"] {
+            assert!(line.contains(want), "{b}: missing `{want}` in {line}");
+        }
+    }
+}

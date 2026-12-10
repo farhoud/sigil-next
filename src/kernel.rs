@@ -515,6 +515,14 @@ pub fn check_with_base(w: &World, o: &Opts, base: Option<&Base>) -> Result<Repor
             r.diags.push(Diag::new("FactsHollowed", sev, format!("{}:erosion", c.comp), msg));
         }
         const NO_ANSWER: &str = "No answer clears this; commit the change and move --base past it.";
+        for (comp, n_facts) in &r.weakening.removed_comps {
+            let msg = if *n_facts > 0 {
+                format!("component `{comp}` removed or renamed from the design ({n_facts} base relational/rule fact(s) lost). {NO_ANSWER}")
+            } else {
+                format!("configured component `{comp}` removed from config and design. {NO_ANSWER}")
+            };
+            r.diags.push(Diag::new("FactsHollowed", sev, format!("{comp}:removed"), msg));
+        }
         let names = |v: &[String]| {
             let shown: Vec<&str> = v.iter().take(5).map(String::as_str).collect();
             format!("{}{}", shown.join(", "), if v.len() > 5 { ", …" } else { "" })

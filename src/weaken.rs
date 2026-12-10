@@ -4,7 +4,9 @@
 //! `check` renders the diagnostics, `brief` renders the Red Box and the sign-off items, and `record_answer` takes the
 //! fingerprint and the citable identifiers from here, so the gate, the Red Box and `answer` cannot disagree.
 //!
-//! Pure: no I/O and no `git`. A component is checked only when the base holds an IR row for it and it is in the current design.
+//! Pure: no I/O and no `git`. Components present in the base and current design get per-component weakening; components
+//! removed or renamed out of the design (or deleted when config-only) are reported unwaivably alongside `ratchet.lock`
+//! growth and narrowed global file selection.
 use crate::base::{Base, BaseRows};
 use crate::config::{CompCfg, Config, Strict};
 use crate::design::Facet;
@@ -51,23 +53,45 @@ pub fn dropped_idents(base: &FactSet, cur: &FactSet) -> BTreeSet<String> {
 }
 
 /// What the current workspace offers the comparison: the design's components, their validated live facts, bindings,
-/// `ratchet.lock` and config.
+/// `ratchet.lock`, config and sorted analyzable code-file paths.
 pub struct Now<'a> {
     pub comps: BTreeSet<String>,
     pub facts: BTreeMap<String, FactSet>,
     pub bindings: &'a [Binding],
     pub ratchet: &'a BTreeMap<String, RatchetEntry>,
     pub cfg: &'a Config,
+    pub code_files: Vec<String>,
 }
 
 impl<'a> Now<'a> {
     pub fn of(w: &'a World) -> Now<'a> {
-        Now { comps: w.design.comp_names(), facts: current_facts_by_comp(&live_rows(w)), bindings: &w.bindings, ratchet: &w.ratchet, cfg: &w.cfg }
+        Now {
+            comps: w.design.comp_names(),
+            facts: current_facts_by_comp(&live_rows(w)),
+            bindings: &w.bindings,
+            ratchet: &w.ratchet,
+            cfg: &w.cfg,
+            code_files: w.code.keys().cloned().collect(),
+        }
     }
 
-    /// [`code_fp`] of `comp` now, from the fact sets this `Now` already holds.
+    /// Current code files that match `comp`'s own `scope`/`exclude`, yet are owned by another component due to a more
+    /// specific scope glob. Depends only on `Now` so `sigil answer` can hash it without a base.
+    pub fn shadowed(&self, comp: &str) -> Vec<(String, String)> {
+        let Some(cc) = self.cfg.comps.get(comp) else { return vec![] };
+        self.code_files
+            .iter()
+            .filter(|f| cc.matches(f))
+            .filter_map(|f| match self.cfg.owner_of(f) {
+                Ok(Some(owner)) if owner != comp => Some((f.clone(), owner)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// [`code_fp`] of `comp` now, from the fact sets and shadowed-file ownership this `Now` already holds.
     pub fn code_fp(&self, comp: &str) -> String {
-        code_fp(&self.facts.get(comp).cloned().unwrap_or_default(), self.cfg.comps.get(comp), self.bindings, comp)
+        code_fp_with(&self.facts.get(comp).cloned().unwrap_or_default(), self.cfg.comps.get(comp), self.bindings, comp, &self.shadowed(comp))
     }
 }
 
@@ -86,7 +110,7 @@ pub struct Dropped {
 /// One config key that loosened.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConfigChange {
-    /// `strict`, `exports`, `exclude`, `scope`, `entry` or `removed`.
+    /// `strict`, `exports`, `exclude`, `scope`, `entry`, `reassigned` or `removed`.
     pub key: &'static str,
     pub detail: String,
 }
@@ -153,19 +177,36 @@ pub struct FilesNarrowed {
 pub struct Weakening {
     /// Components with a non-empty weakening set.
     pub comps: BTreeMap<String, CompWeakening>,
+    /// Base components absent from the current design (deleted or renamed), mapped to their base erosion-fact count (`0`
+    /// when a config-only component was deleted from `config.json`). Unwaivable: no orphan `answers/` row is created.
+    pub removed_comps: BTreeMap<String, usize>,
     /// Existing components whose `ratchet.lock` entry grew.
     pub ratchet: BTreeMap<String, RatchetGrowth>,
     pub files: Option<FilesNarrowed>,
 }
 
 /// Compare the current workspace with the base. Components in `skip` (ingest errors that already block) get no component
-/// weakening; the `ratchet.lock` and global-files parts never depend on it.
+/// weakening; removed components, `ratchet.lock` growth and narrowed global files never depend on `skip`.
 pub fn compute(now: &Now, base: &Base, skip: &BTreeSet<String>) -> Weakening {
     let mut out = Weakening::default();
     for c in now.comps.iter().filter(|c| !skip.contains(*c) && base_comp_rows(&base.rows, c).next().is_some()) {
         let w = comp_weakening(now, base, c);
         if !w.is_empty() {
             out.comps.insert(c.clone(), w);
+        }
+    }
+    let mut base_comps: BTreeSet<&str> = base.rows.keys().map(|(c, _)| c.as_str()).collect();
+    if let Some(bc) = &base.config {
+        base_comps.extend(bc.comps.keys().map(String::as_str));
+    }
+    for c in base_comps {
+        if now.comps.contains(c) {
+            continue;
+        }
+        let n_facts = base_facts(&base.rows, c).len();
+        let cfg_removed = base.config.as_ref().is_some_and(|bc| bc.comps.contains_key(c)) && !now.cfg.comps.contains_key(c);
+        if n_facts > 0 || cfg_removed {
+            out.removed_comps.insert(c.to_string(), n_facts);
         }
     }
     for (c, cur) in now.ratchet {
@@ -201,6 +242,7 @@ fn comp_weakening(now: &Now, base: &Base, comp: &str) -> CompWeakening {
     widened(&old, &cur, &mut w);
     if let Some(bc) = &base.config {
         config_changes(bc.comps.get(comp), now.cfg.comps.get(comp), comp, &mut w);
+        reassigned_files(now, bc, comp, &mut w);
     }
     let old_waives: BTreeSet<(&str, &str)> = base.bindings.iter().filter_map(|b| waive_row(b, comp)).collect();
     for (sym, group) in now.bindings.iter().filter_map(|b| waive_row(b, comp)).filter(|r| !old_waives.contains(r)) {
@@ -347,10 +389,51 @@ fn config_changes(old: Option<&CompCfg>, cur: Option<&CompCfg>, comp: &str, w: &
     }
 }
 
+/// Scope theft: files that `base_cfg` assigned to `comp` and that still match `comp`'s own `scope`/`exclude`, yet are now
+/// owned by a different component because another component gained a more specific scope glob. Pre-existing nested scopes
+/// already owned by another component in `base_cfg` never fire.
+fn reassigned_files(now: &Now, base_cfg: &Config, comp: &str, w: &mut CompWeakening) {
+    let Some(cur_cc) = now.cfg.comps.get(comp) else { return };
+    if !base_cfg.comps.contains_key(comp) {
+        return;
+    }
+    let mut by_dest: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for f in &now.code_files {
+        if !cur_cc.matches(f) {
+            continue;
+        }
+        if base_cfg.owner_of(f).ok().flatten().as_deref() != Some(comp) {
+            continue;
+        }
+        if let Ok(Some(dest)) = now.cfg.owner_of(f) {
+            if dest != comp {
+                by_dest.entry(dest).or_default().push(f.clone());
+            }
+        }
+    }
+    for (dest, files) in by_dest {
+        let shown: Vec<&str> = files.iter().take(5).map(String::as_str).collect();
+        let tail = if files.len() > 5 { ", …" } else { "" };
+        w.config.push(ConfigChange { key: "reassigned", detail: format!("scope reassigned {} file(s) to {dest} ({}{tail})", files.len(), shown.join(", ")) });
+        w.idents.insert("scope".into());
+        w.idents.insert(dest);
+        for f in &files {
+            w.idents.insert(f.clone());
+            if let Some(base) = f.rsplit('/').next() {
+                w.idents.insert(base.to_string());
+            }
+        }
+    }
+}
+
 /// `code_fp` of an erosion sign-off: first 8 hex of a hash over the component's sorted erosion fact keys, its config entry
 /// (parsed, so key order and whitespace in `config.json` cannot move it; `none` for no entry) and its sorted `Waives` rows.
 /// It depends only on the current workspace ([`Now::code_fp`]), so `answer` computes it without a base.
 pub fn code_fp(facts: &FactSet, cfg: Option<&CompCfg>, bindings: &[Binding], comp: &str) -> String {
+    code_fp_with(facts, cfg, bindings, comp, &[])
+}
+
+fn code_fp_with(facts: &FactSet, cfg: Option<&CompCfg>, bindings: &[Binding], comp: &str, shadowed: &[(String, String)]) -> String {
     let keys: Vec<&str> = facts.keys().map(String::as_str).collect();
     let sorted = |v: &[String]| {
         let mut v = v.to_vec();
@@ -369,7 +452,15 @@ pub fn code_fp(facts: &FactSet, cfg: Option<&CompCfg>, bindings: &[Binding], com
     });
     let mut waives: Vec<String> = bindings.iter().filter_map(|b| waive_row(b, comp)).map(|(s, g)| format!("{comp}|{s}|{g}")).collect();
     waives.sort();
-    crate::sha_hex(&[&keys.join("\n"), &cfg, &waives.join("\n")])[..8].to_string()
+    let (k, w) = (keys.join("\n"), waives.join("\n"));
+    if shadowed.is_empty() {
+        crate::sha_hex(&[&k, &cfg, &w])[..8].to_string()
+    } else {
+        let mut sh: Vec<String> = shadowed.iter().map(|(f, o)| format!("{f}->{o}")).collect();
+        sh.sort();
+        let sh = sh.join("\n");
+        crate::sha_hex(&[&k, &cfg, &w, &sh])[..8].to_string()
+    }
 }
 
 #[cfg(test)]
@@ -420,9 +511,10 @@ mod tests {
         bindings: Vec<Binding>,
         ratchet: BTreeMap<String, RatchetEntry>,
         cfg: Config,
+        code_files: Vec<String>,
     }
     fn cur(facts: &[Fact], cfg: Config) -> Cur {
-        Cur { facts: facts.to_vec(), bindings: vec![], ratchet: BTreeMap::new(), cfg }
+        Cur { facts: facts.to_vec(), bindings: vec![], ratchet: BTreeMap::new(), cfg, code_files: vec![] }
     }
     fn run(c: &Cur, b: &Base) -> Weakening {
         let now = Now {
@@ -431,6 +523,7 @@ mod tests {
             bindings: &c.bindings,
             ratchet: &c.ratchet,
             cfg: &c.cfg,
+            code_files: c.code_files.clone(),
         };
         compute(&now, b, &BTreeSet::new())
     }
@@ -505,16 +598,26 @@ mod tests {
     }
 
     #[test]
-    fn a_component_removed_from_the_config_fires_but_a_new_or_undesigned_one_does_not() {
+    fn a_component_removed_from_the_config_fires_and_one_removed_from_the_design_is_unwaivable() {
         let with = config(&[("Rooms", cfg(Strict::On, false, &["a"], &[], &[]))], &["**/*.sigil"], &[]);
         let f = [dep("X")];
         let w = rooms(&run(&cur(&f, plain()), &base_of(&f, Some(with.clone()))));
         assert_eq!(w.config, [ConfigChange { key: "removed", detail: "removed from config".into() }]);
         assert!(w.idents.contains("Rooms"), "a removed component has no key to cite, so it cites its own name");
         assert!(run(&cur(&f, with.clone()), &base_of(&f, Some(plain()))).comps.is_empty(), "new to the config");
-        // not in the design: not checked
-        let now = Now { comps: BTreeSet::new(), facts: BTreeMap::new(), bindings: &[], ratchet: &BTreeMap::new(), cfg: &plain() };
-        assert!(compute(&now, &base_of(&f, Some(with)), &BTreeSet::new()).comps.is_empty());
+        // removed from the design as well: not an erosion challenge, flagged unwaivably in removed_comps
+        let now = Now { comps: BTreeSet::new(), facts: BTreeMap::new(), bindings: &[], ratchet: &BTreeMap::new(), cfg: &plain(), code_files: vec![] };
+        let w = compute(&now, &base_of(&f, Some(with.clone())), &BTreeSet::new());
+        assert!(w.comps.is_empty());
+        assert_eq!(w.removed_comps.get("Rooms"), Some(&1));
+        // a config-only component (no base IR rows) deleted from config is also caught with 0 facts
+        let mut cfg_only = base_of(&[], Some(with));
+        cfg_only.rows.clear();
+        let w = compute(&now, &cfg_only, &BTreeSet::new());
+        assert_eq!(w.removed_comps.get("Rooms"), Some(&0));
+        // a base component with zero erosion facts and no config entry is not flagged
+        let w = compute(&now, &base_of(&[Fact::Exposes { tag: "t".into() }], Some(plain())), &BTreeSet::new());
+        assert!(w.removed_comps.is_empty());
     }
 
     #[test]
@@ -614,8 +717,14 @@ mod tests {
     fn a_component_absent_from_the_base_ir_or_in_skip_is_not_checked() {
         let b = base_of(&[dep("A")], None);
         let (ratchet, cfg) = (BTreeMap::new(), plain());
-        let now =
-            |comps: &[&str]| Now { comps: comps.iter().map(|s| s.to_string()).collect(), facts: BTreeMap::new(), bindings: &[], ratchet: &ratchet, cfg: &cfg };
+        let now = |comps: &[&str]| Now {
+            comps: comps.iter().map(|s| s.to_string()).collect(),
+            facts: BTreeMap::new(),
+            bindings: &[],
+            ratchet: &ratchet,
+            cfg: &cfg,
+            code_files: vec![],
+        };
         assert_eq!(compute(&now(&["Rooms"]), &b, &BTreeSet::new()).comps.len(), 1, "its fact count fell to 0");
         assert!(compute(&now(&["Other"]), &b, &BTreeSet::new()).comps.is_empty(), "no base IR row");
         let skip: BTreeSet<String> = ["Rooms".to_string()].into();
@@ -635,6 +744,64 @@ mod tests {
         assert_ne!(fp, code_fp(&facts, Some(&c), &[waive("s::f")], "Rooms"));
         assert_ne!(fp, code_fp(&facts, None, &[], "Rooms"));
         assert_eq!(code_fp(&facts, Some(&c), &[waive("s::b"), waive("s::a")], "Rooms"), code_fp(&facts, Some(&c), &[waive("s::a"), waive("s::b")], "Rooms"));
+    }
+
+    #[test]
+    fn scope_theft_fires_on_stolen_files_moves_code_fp_and_ignores_preexisting_nested_scopes() {
+        let f = [dep("X")];
+        let base_cfg = config(
+            &[("Rooms", cfg(Strict::On, false, &["src/rooms/**"], &[], &[])), ("Nested", cfg(Strict::On, false, &["src/rooms/sub/**"], &[], &[]))],
+            &["**/*.sigil"],
+            &[],
+        );
+        let stolen_cfg = config(
+            &[
+                ("Rooms", cfg(Strict::On, false, &["src/rooms/**"], &[], &[])),
+                ("Nested", cfg(Strict::On, false, &["src/rooms/sub/**"], &[], &[])),
+                ("Tmp", cfg(Strict::Off, false, &["src/rooms/hack.ts"], &[], &[])),
+            ],
+            &["**/*.sigil"],
+            &[],
+        );
+        let b = base_of(&f, Some(base_cfg.clone()));
+        // Pre-existing nested scope owns src/rooms/sub/a.ts in both base and cur -> no weakening.
+        let mut ok = cur(&f, base_cfg);
+        ok.code_files = vec!["src/rooms/impl.ts".into(), "src/rooms/sub/a.ts".into()];
+        assert!(run(&ok, &b).comps.is_empty(), "pre-existing nested scope must not fire");
+
+        // Adding Tmp with a more-specific glob steals src/rooms/hack.ts from Rooms.
+        let mut stolen = cur(&f, stolen_cfg.clone());
+        stolen.code_files = vec!["src/rooms/impl.ts".into(), "src/rooms/hack.ts".into(), "src/rooms/sub/a.ts".into()];
+        let w = rooms(&run(&stolen, &b));
+        assert_eq!(w.config, [ConfigChange { key: "reassigned", detail: "scope reassigned 1 file(s) to Tmp (src/rooms/hack.ts)".into() }]);
+        assert!(w.idents.contains("Tmp") && w.idents.contains("src/rooms/hack.ts") && w.idents.contains("hack.ts"));
+
+        // Now::code_fp moves when another file is stolen, and stays fixed when a normal owned file is added.
+        let empty_ratchet = BTreeMap::new();
+        let fp_of = |files: &[&str], c: &Config| {
+            Now {
+                comps: [comp("Rooms")].into(),
+                facts: [(comp("Rooms"), fact_set(f.iter()))].into(),
+                bindings: &[],
+                ratchet: &empty_ratchet,
+                cfg: c,
+                code_files: files.iter().map(|s| s.to_string()).collect(),
+            }
+            .code_fp("Rooms")
+        };
+        let fp1 = fp_of(&["src/rooms/impl.ts", "src/rooms/hack.ts"], &stolen_cfg);
+        let fp1_plus_normal = fp_of(&["src/rooms/impl.ts", "src/rooms/hack.ts", "src/rooms/extra.ts"], &stolen_cfg);
+        assert_eq!(fp1, fp1_plus_normal, "adding a normal file owned by Rooms must not reopen sign-offs");
+        let stolen2_cfg = config(
+            &[
+                ("Rooms", cfg(Strict::On, false, &["src/rooms/**"], &[], &[])),
+                ("Tmp", cfg(Strict::Off, false, &["src/rooms/hack.ts", "src/rooms/hack2.ts"], &[], &[])),
+            ],
+            &["**/*.sigil"],
+            &[],
+        );
+        let fp2 = fp_of(&["src/rooms/impl.ts", "src/rooms/hack.ts", "src/rooms/hack2.ts"], &stolen2_cfg);
+        assert_ne!(fp1, fp2, "stealing a second file must move code_fp and reopen sign-off");
     }
 
     #[test]

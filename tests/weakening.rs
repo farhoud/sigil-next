@@ -181,7 +181,7 @@ fn ae6_a_component_deleted_from_the_config_fires_and_a_new_one_or_a_removed_desi
         &|_| {},
         &|ws, b, kind| assert!(only_hollow(ws, b, true, "Calendar:erosion").is_empty(), "{kind}: a component new to the config is not weakened"),
     );
-    // removed from the design as well: not checked
+    // removed from the design as well: no erosion challenge (nothing to answer), unwaivable `<Comp>:removed` fires
     both(
         "ae6-undesigned",
         &|_| {},
@@ -193,7 +193,96 @@ fn ae6_a_component_deleted_from_the_config_fires_and_a_new_one_or_a_removed_desi
             ws.write("app.sigil", &d[..d.rfind("component Calendar").unwrap()]);
             std::fs::remove_file(ws.root.join(".sigil/ir/Calendar.jsonl")).unwrap();
         },
-        &|ws, b, kind| assert!(only_hollow(ws, b, true, "Calendar:erosion").is_empty(), "{kind}"),
+        &|ws, b, kind| {
+            assert!(only_hollow(ws, b, true, "Calendar:erosion").is_empty(), "{kind}");
+            let d = only_hollow(ws, b, true, "Calendar:removed");
+            assert_eq!(d.len(), 1, "{kind}: {d:?}");
+            assert_eq!(d[0].0, "Err");
+            assert!(
+                d[0].1.contains("removed or renamed from the design (1 base relational/rule fact(s) lost)") && d[0].1.contains("No answer clears this"),
+                "{kind}: {}",
+                d[0].1
+            );
+            assert_eq!(only_hollow(ws, b, false, "Calendar:removed")[0].0, "Warn", "{kind}");
+        },
+    );
+}
+
+#[test]
+fn renaming_a_component_with_rules_in_the_design_fires_unwaivable_removed() {
+    both(
+        "rename-comp",
+        &|ws| {
+            rooms_set_facts(
+                ws,
+                "Rooms",
+                vec![rooms_rule("Rooms"), json!({"Forbids": {"subject": "Rooms", "target": {"Comp": "Calendar"}, "declared_in": "Rooms"}})],
+            );
+        },
+        &|ws| {
+            let d = ws.read("app.sigil").replace("component Rooms", "component RoomsV2").replace("Rooms keeps", "RoomsV2 keeps");
+            ws.write("app.sigil", &d);
+            rooms_set_config(ws, &|v| {
+                let comps = v["tools"]["sigil"]["components"].as_object_mut().unwrap();
+                let entry = comps.remove("Rooms").unwrap();
+                comps.insert("RoomsV2".into(), entry);
+            });
+            std::fs::remove_file(ws.root.join(".sigil/ir/Rooms.jsonl")).unwrap();
+        },
+        &|ws, b, kind| {
+            let d = only_hollow(ws, b, true, "Rooms:removed");
+            assert_eq!(d.len(), 1, "{kind}: renaming Rooms to RoomsV2 must still flag Rooms:removed: {d:?}");
+            assert_eq!(d[0].0, "Err");
+            assert!(d[0].1.contains("removed or renamed from the design (2 base relational/rule fact(s) lost)"), "{kind}: {}", d[0].1);
+            assert_eq!(only_hollow(ws, b, false, "Rooms:removed")[0].0, "Warn", "{kind}");
+        },
+    );
+}
+
+#[test]
+fn scope_theft_fires_through_the_gate_clears_by_tty_answer_and_reopens_on_second_theft() {
+    both(
+        "scope-theft",
+        &|ws| {
+            ws.write("src/rooms/hack.ts", "export const hack = 1;\n");
+            ws.write("src/rooms/hack2.ts", "export const hack2 = 2;\n");
+        },
+        &|ws| {
+            rooms_set_config(ws, &|v| {
+                v["tools"]["sigil"]["components"].as_object_mut().unwrap().insert("Tmp".into(), json!({"scope": ["src/rooms/hack.ts"], "strict": false}));
+            });
+        },
+        &|ws, b, kind| {
+            let _ = std::fs::remove_file(ws.root.join(".sigil/answers/Rooms.jsonl"));
+            let full = |gate: bool| {
+                let mut a = vec!["--base", b];
+                if gate {
+                    a.insert(0, "--gate");
+                }
+                ws.check(&a).of("FactsHollowed").into_iter().filter(|d| d.1 == "Rooms:erosion").map(|d| (d.0, d.2)).collect::<Vec<_>>()
+            };
+            let d = full(true);
+            assert_eq!(d.len(), 1, "{kind}: stealing src/rooms/hack.ts into Tmp must fail the gate: {d:?}");
+            assert_eq!(d[0].0, "Err");
+            assert!(d[0].1.contains("scope reassigned 1 file(s) to Tmp (src/rooms/hack.ts)"), "{kind}: {}", d[0].1);
+            assert_eq!(full(false)[0].0, "Warn", "{kind}");
+
+            // Citing Tmp clears it; adding a normal Rooms file keeps it cleared; stealing a second file reopens it.
+            assert!(!answer(ws, "Rooms", "Split hack.ts out of Rooms into Tmp intentionally during refactor", Some(b)), "{kind}");
+            assert!(full(true).is_empty(), "{kind}: signed-off split clears the gate");
+            ws.write("src/rooms/normal.ts", "export const ok = 3;\n");
+            assert!(full(true).is_empty(), "{kind}: adding a normal file owned by Rooms must not reopen sign-off");
+            rooms_set_config(ws, &|v| {
+                v["tools"]["sigil"]["components"]["Tmp"]["scope"] = json!(["src/rooms/hack.ts", "src/rooms/hack2.ts"]);
+            });
+            assert_eq!(full(true).len(), 1, "{kind}: stealing a second file reopens Rooms:erosion");
+            // Restore for the next base check in `both`.
+            let _ = std::fs::remove_file(ws.root.join("src/rooms/normal.ts"));
+            rooms_set_config(ws, &|v| {
+                v["tools"]["sigil"]["components"]["Tmp"]["scope"] = json!(["src/rooms/hack.ts"]);
+            });
+            let _ = std::fs::remove_file(ws.root.join(".sigil/answers/Rooms.jsonl"));
+        },
     );
 }
 
