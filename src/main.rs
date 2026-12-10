@@ -161,7 +161,7 @@ fn main() {
             });
             let w = kernel::World::load_with_opts(&root, &opts).unwrap_or_else(|e| die(&e));
             let files = a.val("--files").map(|f| f.split(',').map(String::from).collect()).unwrap_or_default();
-            match brief::brief(&w, &brief::BriefOpts { comp: a.val("--component"), files, base: a.val("--base"), git_diff }) {
+            match brief::brief(&w, &brief::BriefOpts { comp: a.val("--component"), files, base: a.val("--base"), git_diff, blast: a.flag("--blast") }) {
                 Ok(s) => print!("{s}"),
                 Err(e) => die(&e),
             }

@@ -15,6 +15,8 @@ pub struct BriefOpts {
     pub base: Option<String>,
     /// `--git-diff`: the resolved base commit and touched files; the base is then that commit and `base` is unset.
     pub git_diff: Option<GitDiff>,
+    /// `--blast`: swap the file-level blast-radius section for the symbol-level, name-based one. Nothing else changes.
+    pub blast: bool,
 }
 
 /// The Red Box: one line, introduced by `!! SPEC EROSION`, listing each weakening kind with its count. The two pinned labels
@@ -69,6 +71,31 @@ fn growth_line(live: (usize, usize), base: &Base) -> Result<Option<String>, Stri
     Ok((!parts.is_empty()).then(|| format!("~ spec growth (information only, never gated): {} vs base\n", parts.join(", "))))
 }
 
+/// The `--blast` section (3B KTD4). Under `--git-diff` the roots are the defs of the selected, touched files that overlap a
+/// changed line, and a touched file with no overlapping def keeps its file-level count; otherwise the roots are the exported
+/// defs of the selected files (`--files` makes a file with no exports use all its defs).
+fn blast_section(w: &World, o: &BriefOpts, sel: &[String], dependents: &dyn Fn(&str) -> usize) -> String {
+    let idx = crate::blast::Index::build(w);
+    let (mut roots, mut file_level) = (vec![], vec![]);
+    match &o.git_diff {
+        Some(g) => {
+            for f in sel.iter().filter(|f| g.touched.binary_search(f).is_ok()) {
+                let hit: Vec<&str> = match g.ranges.get(f) {
+                    Some(ls) => w.code[f].defs.iter().filter(|d| ls.overlaps(d.start, d.end)).map(|d| d.name.as_str()).collect(),
+                    None => vec![],
+                };
+                if hit.is_empty() {
+                    file_level.push(crate::blast::FileLevel { file: f.clone(), dependents: dependents(f) });
+                }
+                roots.extend(hit.into_iter().map(|n| (f.clone(), n.to_string())));
+            }
+        }
+        None => roots = crate::blast::exported_roots(w, sel, !o.files.is_empty()),
+    }
+    let reaches: Vec<_> = roots.iter().filter_map(|(f, d)| idx.reach(f, d)).collect();
+    crate::blast::render(&reaches, &file_level)
+}
+
 pub fn brief(w: &World, o: &BriefOpts) -> Result<String, String> {
     let base = match (&o.git_diff, &o.base) {
         (Some(g), _) => Some(Base::read(&w.root, BaseSpec::Rev(g.base_rev.clone()), &w.design)?),
@@ -108,27 +135,30 @@ pub fn brief(w: &World, o: &BriefOpts) -> Result<String, String> {
             rev.entry(g.to_string()).or_default().insert(f.clone());
         }
     }
-    let mut hot: Vec<(usize, &String)> = sel
-        .iter()
-        .map(|f| {
-            let (mut seen, mut q) = (BTreeSet::new(), vec![f.clone()]);
-            while let Some(n) = q.pop() {
-                for m in rev.get(&n).into_iter().flatten() {
-                    if seen.insert(m.clone()) {
-                        q.push(m.clone());
-                    }
+    let dependents = |f: &str| -> usize {
+        let (mut seen, mut q) = (BTreeSet::new(), vec![f.to_string()]);
+        while let Some(n) = q.pop() {
+            for m in rev.get(&n).into_iter().flatten() {
+                if seen.insert(m.clone()) {
+                    q.push(m.clone());
                 }
             }
-            (seen.len(), f)
-        })
-        .collect();
-    hot.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(b.1)));
-    s += "## Blast-radius hotspots (reverse import closure; no call graph in the spike)\n";
-    if let Some(g) = o.git_diff.as_ref().filter(|g| !g.deleted.is_empty()) {
-        s += &format!("deleted since base: {}\n", g.deleted.join(", "));
-    }
-    for (n, f) in hot.iter().take(5) {
-        s += &format!("- {f}: {n} dependent file(s), {} def(s)\n", w.code[*f].defs.len());
+        }
+        seen.len()
+    };
+    let deleted = o.git_diff.as_ref().filter(|g| !g.deleted.is_empty()).map(|g| format!("deleted since base: {}\n", g.deleted.join(", ")));
+    if o.blast {
+        let sec = blast_section(w, o, &sel, &dependents);
+        let (heading, rest) = sec.split_once('\n').unwrap_or((&sec, ""));
+        s += &format!("{heading}\n{}{rest}", deleted.unwrap_or_default());
+    } else {
+        let mut hot: Vec<(usize, &String)> = sel.iter().map(|f| (dependents(f), f)).collect();
+        hot.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(b.1)));
+        s += "## Blast-radius hotspots (reverse import closure; no call graph in the spike)\n";
+        s += &deleted.unwrap_or_default();
+        for (n, f) in hot.iter().take(5) {
+            s += &format!("- {f}: {n} dependent file(s), {} def(s)\n", w.code[*f].defs.len());
+        }
     }
     // Sign-off items: every erosion that no non-STAMPED answer has cleared comes first and is never capped, then the
     // `AnchorLost` and `ObligationUnbindable` findings of the selected components; answered items share a three-line cap.
