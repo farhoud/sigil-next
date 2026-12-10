@@ -4,6 +4,7 @@
 mod common;
 use common::*;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use sigil::{config::Config, design::Design};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -272,4 +273,50 @@ fn meterline_live_sigil_test_records_planted_failure_and_refutes_rule() {
     assert_eq!(refuted[0].0, "Err");
 
     let _ = std::fs::remove_dir_all(&ws.root);
+}
+
+const METERLINE_FROZEN_SHA256: &str = "689b47686a6afa357326c7d517e5d146c0dcdb2e925386183b3f6a961a14698b";
+
+fn tree_sha256(root: &Path) -> String {
+    fn collect(base: &Path, dir: &Path, out: &mut BTreeMap<String, Vec<u8>>) {
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let p = entry.path();
+            let rel = p.strip_prefix(base).unwrap().to_string_lossy().replace('\\', "/");
+            let ft = entry.file_type().unwrap();
+            if ft.is_symlink() {
+                continue;
+            }
+            if ft.is_dir() {
+                collect(base, &p, out);
+            } else if ft.is_file() {
+                out.insert(rel, std::fs::read(&p).unwrap());
+            }
+        }
+    }
+    let mut files = BTreeMap::new();
+    collect(root, root, &mut files);
+    let mut hasher = Sha256::new();
+    for (rel, bytes) in files {
+        hasher.update(rel.as_bytes());
+        hasher.update([0u8]);
+        hasher.update((bytes.len() as u64).to_be_bytes());
+        hasher.update(&bytes);
+    }
+    format!("{:x}", hasher.finalize())
+}
+
+#[test]
+fn meterline_fixture_tree_matches_frozen_sha256_pin() {
+    let actual = tree_sha256(&meterline_root());
+    assert_eq!(actual, METERLINE_FROZEN_SHA256, "held-out meterline fixture tree changed after freeze");
+
+    // Verify a one-byte edit to `gold/brief.md` changes the hash.
+    let copy = fixture("meterline", "freeze-pin-mut");
+    let brief_path = copy.root.join("gold/brief.md");
+    let mut text = std::fs::read_to_string(&brief_path).unwrap();
+    text.push(' ');
+    std::fs::write(&brief_path, text).unwrap();
+    let mutated = tree_sha256(&copy.root);
+    let _ = std::fs::remove_dir_all(&copy.root);
+    assert_ne!(mutated, METERLINE_FROZEN_SHA256, "one-byte edit to gold/brief.md must change the fixture hash");
 }
