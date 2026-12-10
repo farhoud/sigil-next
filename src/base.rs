@@ -9,7 +9,7 @@
 use crate::config::Config;
 use crate::design::Design;
 use crate::kernel::World;
-use crate::store::{binding_shape, Binding, IrRow, RatchetEntry};
+use crate::store::{binding_shape, parse_jsonl_lines, Binding, IrRow, RatchetEntry};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -92,16 +92,10 @@ impl Base {
     fn read_labeled(root: &Path, spec: BaseSpec, label: &str, design: &Design) -> Result<Base, String> {
         let mut b = Base { spec, label: label.into(), root: root.into(), rows: BTreeMap::new(), bindings: vec![], ratchet: BTreeMap::new(), config: None };
         for c in design.comps() {
-            for l in b.text(&format!(".sigil/ir/{}.jsonl", c.name))?.unwrap_or_default().lines().filter(|l| !l.trim().is_empty()) {
-                if let Ok(row) = serde_json::from_str::<IrRow>(l) {
-                    b.rows.insert((c.name.clone(), row.key.clone()), row);
-                }
-            }
-            for l in b.text(&format!(".sigil/bindings/{}.jsonl", c.name))?.unwrap_or_default().lines().filter(|l| !l.trim().is_empty()) {
-                if let Some(x) = serde_json::from_str::<Binding>(l).ok().filter(|x| binding_shape(x).is_ok()) {
-                    b.bindings.push(x);
-                }
-            }
+            let (rows, _) = parse_jsonl_lines::<IrRow>(&b.text(&format!(".sigil/ir/{}.jsonl", c.name))?.unwrap_or_default());
+            b.rows.extend(rows.into_iter().map(|(_, row)| ((c.name.clone(), row.key.clone()), row)));
+            let (bindings, _) = parse_jsonl_lines::<Binding>(&b.text(&format!(".sigil/bindings/{}.jsonl", c.name))?.unwrap_or_default());
+            b.bindings.extend(bindings.into_iter().map(|(_, x)| x).filter(|x| binding_shape(x).is_ok()));
         }
         if let Some(t) = b.text(".sigil/ratchet.lock")? {
             b.ratchet = serde_json::from_str(&t).map_err(|e| format!("--base {}: .sigil/ratchet.lock is not readable: {e}", b.label))?;
@@ -133,22 +127,7 @@ impl Base {
             }
         }
     }
-}
 
-/// The one `.sigil` spec-size counter: the facets of every contract (compiled or not, so `goal` and `decisions` count) and the
-/// summed lines of the source texts, over the design the texts parse to. The base and the working tree use this same function.
-pub fn spec_size(texts: &[(String, String)]) -> (usize, usize) {
-    let refs: Vec<(&str, &str)> = texts.iter().map(|(p, t)| (p.as_str(), t.as_str())).collect();
-    (Design::from_sources(&refs).facets().count(), texts.iter().map(|(_, t)| t.lines().count()).sum())
-}
-
-/// The spec size of the working tree: the files of the loaded design.
-pub fn live_spec_size(w: &World) -> (usize, usize) {
-    let texts: Vec<(String, String)> = w.design.docs.keys().filter_map(|p| Some((p.clone(), std::fs::read_to_string(w.root.join(p)).ok()?))).collect();
-    spec_size(&texts)
-}
-
-impl Base {
     /// Every file of the base as a root-relative POSIX path.
     fn files(&self) -> Result<Vec<String>, String> {
         match &self.spec {
@@ -181,6 +160,19 @@ impl Base {
                 texts.push((p, t));
             }
         }
-        Ok(Some(spec_size(&texts)))
+        Ok(Some(size_of_texts(&texts)))
     }
+}
+
+/// The one `.sigil` spec-size counter: the facets of every contract (compiled or not, so `goal` and `decisions` count) and the
+/// summed lines of the source texts, over the design the texts parse to. The base and the working tree use this same function.
+pub fn size_of_texts(texts: &[(String, String)]) -> (usize, usize) {
+    let refs: Vec<(&str, &str)> = texts.iter().map(|(p, t)| (p.as_str(), t.as_str())).collect();
+    (Design::from_sources(&refs).facets().count(), texts.iter().map(|(_, t)| t.lines().count()).sum())
+}
+
+/// The spec size of the working tree: the files of the loaded design.
+pub fn live_spec_size(w: &World) -> (usize, usize) {
+    let texts: Vec<(String, String)> = w.design.docs.keys().filter_map(|p| Some((p.clone(), std::fs::read_to_string(w.root.join(p)).ok()?))).collect();
+    size_of_texts(&texts)
 }

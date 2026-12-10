@@ -504,8 +504,9 @@ pub fn check_with_base(w: &World, o: &Opts, base: Option<&Base>) -> Result<Repor
     // cleared only by a TTY answer. `ratchet.lock` growth and narrowed global file selection are cleared by no answer.
     let sev = if o.gate { Sev::Err } else { Sev::Warn };
     if let Some(b) = base {
-        r.weakening = weaken::compute(&weaken::Now::of(w), b, &blocked);
-        r.challenges = challenge::from_weakening(w, &r.weakening);
+        let now = weaken::Now::of(w);
+        r.weakening = weaken::compute(&now, b, &blocked);
+        r.challenges = challenge::from_weakening(&now, &r.weakening);
         for c in r.challenges.iter().filter(|c| !challenge::cleared(w, c, o.gate)) {
             let msg = format!(
                 "component `{}` weakened vs base: {}. Answer `sigil answer {} {} --kind DEFENDED --text <why>`, naming the affected identifiers.",
@@ -513,11 +514,12 @@ pub fn check_with_base(w: &World, o: &Opts, base: Option<&Base>) -> Result<Repor
             );
             r.diags.push(Diag::new("FactsHollowed", sev, format!("{}:erosion", c.comp), msg));
         }
+        const NO_ANSWER: &str = "No answer clears this; commit the change and move --base past it.";
+        let names = |v: &[String]| {
+            let shown: Vec<&str> = v.iter().take(5).map(String::as_str).collect();
+            format!("{}{}", shown.join(", "), if v.len() > 5 { ", …" } else { "" })
+        };
         for (comp, g) in &r.weakening.ratchet {
-            let names = |v: &[String]| {
-                let shown: Vec<&str> = v.iter().take(5).map(String::as_str).collect();
-                format!("{}{}", shown.join(", "), if v.len() > 5 { ", …" } else { "" })
-            };
             let mut parts = vec![];
             if !g.exports.is_empty() {
                 parts.push(format!("exports +{}: {}", g.exports.len(), names(&g.exports)));
@@ -525,10 +527,7 @@ pub fn check_with_base(w: &World, o: &Opts, base: Option<&Base>) -> Result<Repor
             if !g.imports.is_empty() {
                 parts.push(format!("imports +{}: {}", g.imports.len(), names(&g.imports)));
             }
-            let msg = format!(
-                "ratchet.lock entry for `{comp}` grew vs base ({}). No answer clears this; commit the change and move --base past it.",
-                parts.join("; ")
-            );
+            let msg = format!("ratchet.lock entry for `{comp}` grew vs base ({}). {NO_ANSWER}", parts.join("; "));
             r.diags.push(Diag::new("FactsHollowed", sev, format!("{comp}:ratchet"), msg));
         }
         if let Some(f) = &r.weakening.files {
@@ -539,7 +538,7 @@ pub fn check_with_base(w: &World, o: &Opts, base: Option<&Base>) -> Result<Repor
             if !f.include_lost.is_empty() {
                 parts.push(format!("files.include lost [{}]", f.include_lost.join(", ")));
             }
-            let msg = format!("{} vs base. No answer clears this; commit the change and move --base past it.", parts.join("; "));
+            let msg = format!("{} vs base. {NO_ANSWER}", parts.join("; "));
             r.diags.push(Diag::new("FactsHollowed", sev, "config:files", msg));
         }
     }

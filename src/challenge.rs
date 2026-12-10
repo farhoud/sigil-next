@@ -4,7 +4,7 @@
 //! An erosion challenge (`erosion:<Comp>`) is keyed by `(comp, id)`. Its `code_fp` is the fingerprint an answer must carry
 //! to count: it covers the component's facts, its config entry and its `Waives`, so any further change reopens it.
 use crate::kernel::{stamped, World};
-use crate::weaken::Weakening;
+use crate::weaken::{Now, Weakening};
 use std::collections::BTreeSet;
 
 /// An erosion answer (and the `STAMPED` check) needs at least this many characters.
@@ -24,13 +24,13 @@ pub struct Challenge {
 }
 
 /// The erosion challenge of every component with a non-empty weakening set, with the fingerprint of its current state.
-pub fn from_weakening(w: &World, wk: &Weakening) -> Vec<Challenge> {
+pub fn from_weakening(now: &Now, wk: &Weakening) -> Vec<Challenge> {
     wk.comps
         .iter()
         .map(|(comp, c)| Challenge {
             id: format!("erosion:{comp}"),
             comp: comp.clone(),
-            code_fp: crate::weaken::code_fp_of(w, comp),
+            code_fp: now.code_fp(comp),
             idents: c.idents.clone(),
             kinds: c.describe(),
         })

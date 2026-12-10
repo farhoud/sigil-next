@@ -216,8 +216,13 @@ pub struct Store {
 pub type LineRows<T> = (Vec<(usize, T)>, Vec<(usize, String)>);
 
 pub fn read_jsonl_lines<T: DeserializeOwned>(p: &Path) -> LineRows<T> {
+    parse_jsonl_lines(&std::fs::read_to_string(p).unwrap_or_default())
+}
+
+/// [`read_jsonl_lines`] over text already in hand (a file of the working tree or of a base).
+pub fn parse_jsonl_lines<T: DeserializeOwned>(text: &str) -> LineRows<T> {
     let (mut rows, mut errs) = (vec![], vec![]);
-    for (i, l) in std::fs::read_to_string(p).unwrap_or_default().lines().enumerate() {
+    for (i, l) in text.lines().enumerate() {
         if l.trim().is_empty() {
             continue;
         }

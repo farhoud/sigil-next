@@ -587,6 +587,33 @@ impl Ws {
     }
 }
 
+/// Run `sigil brief <args>` and return stdout; panics unless it exits 0.
+pub fn brief(ws: &Ws, args: &[&str]) -> String {
+    let mut a = vec!["brief"];
+    a.extend(args);
+    let (code, out, err) = ws.run(&a);
+    assert_eq!(code, 0, "{a:?}: {out} {err}");
+    out
+}
+
+/// The `!! SPEC EROSION` lines of a brief.
+pub fn red_box(out: &str) -> Vec<&str> {
+    out.lines().filter(|l| l.starts_with("!! SPEC EROSION")).collect()
+}
+
+/// A human at a real TTY, as `sigil answer` sees one.
+pub fn tty() -> sigil::brief::Origin {
+    sigil::brief::Origin::Tty("alice".into())
+}
+
+/// A copy of the workspace in a fresh temp directory (a directory `--base`); returns its path.
+pub fn dir_copy(ws: &Ws, tag: &str) -> String {
+    let dir = std::env::temp_dir().join(format!("sigil-spike-{}-dircopy-{tag}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    copy_dir(&ws.root, &dir);
+    dir.to_str().unwrap().into()
+}
+
 // ---- the Rooms/Booking/Calendar workspace shared by the 3A weakening and review tests ----
 fn rooms_design() -> String {
     let comp = |name: &str| {

@@ -35,8 +35,14 @@ pub(crate) fn current_facts_by_comp(live: &[(&Facet, &IrRow)]) -> BTreeMap<Strin
 
 /// The erosion fact set of `comp` in the base rows (every stored row of its IR file).
 pub fn base_facts(base: &BaseRows, comp: &str) -> FactSet {
+    fact_set(base_comp_rows(base, comp).flat_map(|r| r.facts.iter()))
+}
+
+/// The stored base rows of `comp`.
+fn base_comp_rows<'a>(base: &'a BaseRows, comp: &str) -> impl Iterator<Item = &'a IrRow> {
     let from = (comp.to_string(), String::new());
-    fact_set(base.range(from..).take_while(|((c, _), _)| c == comp).flat_map(|(_, r)| r.facts.iter()))
+    let comp = comp.to_string();
+    base.range(from..).take_while(move |((c, _), _)| *c == comp).map(|(_, r)| r)
 }
 
 /// Identifiers (rule ids, tags, target and component names) of the facts present in `base` and absent from `cur`.
@@ -57,6 +63,11 @@ pub struct Now<'a> {
 impl<'a> Now<'a> {
     pub fn of(w: &'a World) -> Now<'a> {
         Now { comps: w.design.comp_names(), facts: current_facts_by_comp(&live_rows(w)), bindings: &w.bindings, ratchet: &w.ratchet, cfg: &w.cfg }
+    }
+
+    /// [`code_fp`] of `comp` now, from the fact sets this `Now` already holds.
+    pub fn code_fp(&self, comp: &str) -> String {
+        code_fp(&self.facts.get(comp).cloned().unwrap_or_default(), self.cfg.comps.get(comp), self.bindings, comp)
     }
 }
 
@@ -151,7 +162,7 @@ pub struct Weakening {
 /// weakening; the `ratchet.lock` and global-files parts never depend on it.
 pub fn compute(now: &Now, base: &Base, skip: &BTreeSet<String>) -> Weakening {
     let mut out = Weakening::default();
-    for c in now.comps.iter().filter(|c| !skip.contains(*c) && base.rows.range((c.to_string(), String::new())..).next().is_some_and(|((bc, _), _)| bc == *c)) {
+    for c in now.comps.iter().filter(|c| !skip.contains(*c) && base_comp_rows(&base.rows, c).next().is_some()) {
         let w = comp_weakening(now, base, c);
         if !w.is_empty() {
             out.comps.insert(c.clone(), w);
@@ -329,7 +340,7 @@ fn config_changes(old: Option<&CompCfg>, cur: Option<&CompCfg>, comp: &str, w: &
 
 /// `code_fp` of an erosion sign-off: first 8 hex of a hash over the component's sorted erosion fact keys, its config entry
 /// (parsed, so key order and whitespace in `config.json` cannot move it; `none` for no entry) and its sorted `Waives` rows.
-/// It depends only on the current workspace, so `answer` computes it without a base.
+/// It depends only on the current workspace ([`Now::code_fp`]), so `answer` computes it without a base.
 pub fn code_fp(facts: &FactSet, cfg: Option<&CompCfg>, bindings: &[Binding], comp: &str) -> String {
     let keys: Vec<&str> = facts.keys().map(String::as_str).collect();
     let sorted = |v: &[String]| {
@@ -350,11 +361,6 @@ pub fn code_fp(facts: &FactSet, cfg: Option<&CompCfg>, bindings: &[Binding], com
     let mut waives: Vec<String> = bindings.iter().filter_map(|b| waive_row(b, comp)).map(|(s, g)| format!("{comp}|{s}|{g}")).collect();
     waives.sort();
     crate::sha_hex(&[&keys.join("\n"), &cfg, &waives.join("\n")])[..8].to_string()
-}
-
-/// `code_fp` of `comp` in the current workspace.
-pub fn code_fp_of(w: &World, comp: &str) -> String {
-    code_fp(&current_facts(w, comp), w.cfg.comps.get(comp), &w.bindings, comp)
 }
 
 #[cfg(test)]

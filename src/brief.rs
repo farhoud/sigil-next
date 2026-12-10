@@ -59,9 +59,9 @@ fn red_box(w: &World, base: &Base, rep: &crate::kernel::Report) -> Option<String
 }
 
 /// The information-only `.sigil` growth line (positive parts only); never starts with `!!` and no check reads it.
-fn growth_line(w: &World, base: &Base) -> Result<Option<String>, String> {
+fn growth_line(live: (usize, usize), base: &Base) -> Result<Option<String>, String> {
     let Some((bf, bl)) = base.spec_size()? else { return Ok(None) };
-    let (f, l) = crate::base::live_spec_size(w);
+    let (f, l) = live;
     let parts: Vec<String> =
         [(f.saturating_sub(bf), "facets"), (l.saturating_sub(bl), "lines")].iter().filter(|p| p.0 > 0).map(|p| format!("+{} {}", p.0, p.1)).collect();
     Ok((!parts.is_empty()).then(|| format!("~ spec growth (information only, never gated): {} vs base\n", parts.join(", "))))
@@ -75,11 +75,12 @@ pub fn brief(w: &World, o: &BriefOpts) -> Result<String, String> {
     };
     let rep = check_with_base(w, &Opts { design_only: w.code.is_empty(), ..Default::default() }, base.as_ref())?;
     let mut s = String::new();
+    let (facets, lines) = crate::base::live_spec_size(w);
     if let Some(b) = &base {
         if let Some(rb) = red_box(w, b, &rep) {
             s += &rb; // Line 1 when non-zero
         }
-        if let Some(g) = growth_line(w, b)? {
+        if let Some(g) = growth_line((facets, lines), b)? {
             s += &g;
         }
     }
@@ -204,7 +205,6 @@ pub fn brief(w: &World, o: &BriefOpts) -> Result<String, String> {
         w.design.compiled_facets().count(),
         w.ir.iter().filter(|(_, r)| r.unformalized.is_some()).count(),
     );
-    let (facets, lines) = crate::base::live_spec_size(w);
     s += &format!("spec: {facets} facets, {lines} lines across {} components\n", w.design.comps().count());
     Ok(s)
 }
@@ -286,14 +286,15 @@ pub fn record_answer_with(
             ));
         }
         // `STAMPED` is judged against the identifiers the component's weakening vs base makes citable; without a base it cannot run.
+        let now = crate::weaken::Now::of(&w);
         let st = base.as_ref().is_some_and(|b| {
-            let wk = crate::weaken::compute(&crate::weaken::Now::of(&w), b, &BTreeSet::new());
+            let wk = crate::weaken::compute(&now, b, &BTreeSet::new());
             stamped(text, &wk.comps.get(comp).map(|c| c.idents.clone()).unwrap_or_default())
         });
         let a = Answer {
             comp: comp.into(),
             challenge: challenge.into(),
-            code_fp: crate::weaken::code_fp_of(&w, comp),
+            code_fp: now.code_fp(comp),
             kind: kind.into(),
             by: format!("{}{user}", challenge::TTY_PREFIX),
             answer: text.into(),

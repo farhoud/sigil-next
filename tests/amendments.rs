@@ -483,10 +483,6 @@ fn hollowed(head: &Ws, base: &Ws, gate: bool) -> (Vec<(String, String, String)>,
     (c.of("FactsHollowed"), c.code)
 }
 
-fn tty() -> sigil::brief::Origin {
-    sigil::brief::Origin::Tty("alice".into())
-}
-
 const EROSION: &str = "erosion:Rooms";
 const CITES: &str = "the Calendar dependency was dropped on purpose because Rooms no longer reads its slots";
 const CITES_NONE: &str = "this was reviewed carefully and the change is perfectly harmless in every way";
@@ -689,19 +685,11 @@ fn brief_base_shows_an_open_erosion_as_blocking_and_without_base_none() {
     assert!(l.starts_with("- STAMPED") && l.contains("[blocking]"), "{l}");
 }
 
-/// `git init` + commit of the workspace as it stands (the commit is the `--base HEAD` snapshot).
-fn commit_all(ws: &Ws) {
-    for args in [&["init", "-q"][..], &["add", "-A"], &["commit", "-qm", "base"]] {
-        let o = std::process::Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).current_dir(&ws.root).output().unwrap();
-        assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
-    }
-}
-
 #[test]
 fn brief_accepts_a_git_ref_base_through_the_kernel() {
     // the committed workspace is the base; dropping Rooms' facts in the working tree opens erosion against `HEAD`
     let (_, head) = pair("u8-ref");
-    commit_all(&head);
+    head.commit("base");
     set_rooms_facts(&head, vec![rooms_rule()]);
     let lines = brief_of(&head, &["--base", "HEAD"]);
     let l = lines.iter().find(|l| l.contains(EROSION)).unwrap_or_else(|| panic!("{lines:?}"));
@@ -711,7 +699,7 @@ fn brief_accepts_a_git_ref_base_through_the_kernel() {
 #[test]
 fn an_unresolvable_base_fails_closed_everywhere() {
     let (_, head) = pair("u8-badref");
-    commit_all(&head);
+    head.commit("base");
     set_rooms_facts(&head, vec![rooms_rule()]);
     for args in [
         &["brief", "--base", "no-such-ref"][..],
@@ -746,7 +734,7 @@ fn a_component_missing_from_a_readable_git_base_is_new_not_an_error() {
     let (_, head) = pair("u8-newcomp");
     let ir = head.read(".sigil/ir/Calendar.jsonl");
     std::fs::remove_file(head.root.join(".sigil/ir/Calendar.jsonl")).unwrap();
-    commit_all(&head);
+    head.commit("base");
     head.write(".sigil/ir/Calendar.jsonl", &ir);
     let (code, _, err) = head.run(&["check", "--design-only", "--gate", "--base", "HEAD"]);
     assert_eq!(code, 0, "{err}");

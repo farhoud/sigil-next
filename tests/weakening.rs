@@ -22,17 +22,11 @@ fn fh(ws: &Ws, base: &str, gate: bool) -> (Fh, i32) {
 fn both(tag: &str, before: &dyn Fn(&Ws), after: &dyn Fn(&Ws), check: &dyn Fn(&Ws, &str, &str)) {
     let ws = rooms_base(tag);
     before(&ws);
-    let dir = std::env::temp_dir().join(format!("sigil-spike-{}-weaken-{tag}-dir", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    copy_dir(&ws.root, &dir);
+    let dir = dir_copy(&ws, tag);
     ws.commit("base");
     after(&ws);
-    check(&ws, dir.to_str().unwrap(), "dir");
+    check(&ws, &dir, "dir");
     check(&ws, "HEAD", "git");
-}
-
-fn tty() -> sigil::brief::Origin {
-    sigil::brief::Origin::Tty("alice".into())
 }
 
 fn answer(ws: &Ws, comp: &str, text: &str, base: Option<&str>) -> bool {
@@ -325,14 +319,12 @@ fn an_erosion_answer_recorded_before_3a_no_longer_clears_the_gate() {
 fn answer_stores_the_same_fingerprint_and_stamped_result_for_a_git_and_a_directory_base() {
     let ws = rooms_base("same-answer");
     rooms_set_facts(&ws, "Rooms", vec![rooms_rule("Rooms"), rooms_allows("Rooms", "Booking")]);
-    let dir = std::env::temp_dir().join(format!("sigil-spike-{}-weaken-same-answer-dir", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    copy_dir(&ws.root, &dir);
+    let dir = dir_copy(&ws, "same-answer");
     ws.commit("base");
     rooms_set_facts(&ws, "Rooms", vec![rooms_rule("Rooms"), rooms_allows("Rooms", "Booking"), rooms_allows("Rooms", "Calendar")]);
     let read = |ws: &Ws| ws.read(".sigil/answers/Rooms.jsonl");
     let mut seen = vec![];
-    for b in [dir.to_str().unwrap(), "HEAD"] {
+    for b in [dir.as_str(), "HEAD"] {
         let _ = std::fs::remove_file(ws.root.join(".sigil/answers/Rooms.jsonl"));
         let st = (answer(&ws, "Rooms", CITES_CALENDAR, Some(b)), answer(&ws, "Rooms", CITES_NONE, Some(b)));
         seen.push((st, read(&ws)));

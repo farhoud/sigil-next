@@ -3,33 +3,10 @@ mod common;
 use common::*;
 use serde_json::json;
 
-fn dir_copy(ws: &Ws, tag: &str) -> String {
-    let dir = std::env::temp_dir().join(format!("sigil-spike-{}-review-{tag}-dir", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    copy_dir(&ws.root, &dir);
-    dir.to_str().unwrap().into()
-}
-
-fn brief(ws: &Ws, args: &[&str]) -> String {
-    let mut a = vec!["brief"];
-    a.extend(args);
-    let (code, out, err) = ws.run(&a);
-    assert_eq!(code, 0, "{a:?}: {out} {err}");
-    out
-}
-
-fn red_box(out: &str) -> Vec<&str> {
-    out.lines().filter(|l| l.starts_with("!! SPEC EROSION")).collect()
-}
-
 /// The lines of the `## Contract sign-off items` section.
 fn sign_off(out: &str) -> Vec<String> {
     let sec = out.split("## Contract sign-off items").nth(1).unwrap_or_else(|| panic!("no sign-off section: {out}"));
     sec.lines().skip(1).take_while(|l| !l.starts_with("## ")).filter(|l| !l.is_empty() && *l != "none").map(String::from).collect()
-}
-
-fn tty() -> sigil::brief::Origin {
-    sigil::brief::Origin::Tty("alice".into())
 }
 
 #[test]

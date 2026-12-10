@@ -27,21 +27,9 @@ fn snapshot(root: &Path) -> BTreeMap<String, String> {
     out
 }
 
-fn brief(ws: &Ws, args: &[&str]) -> String {
-    let mut a = vec!["brief"];
-    a.extend(args);
-    let (code, out, err) = ws.run(&a);
-    assert_eq!(code, 0, "{a:?}: {out} {err}");
-    out
-}
-
 fn hotspots(out: &str) -> Vec<String> {
     let sec = out.split("## Blast-radius hotspots").nth(1).unwrap().split("\n## ").next().unwrap();
     sec.lines().filter_map(|l| l.strip_prefix("- ")).map(|l| l.split(':').next().unwrap().to_string()).collect()
-}
-
-fn red_box(out: &str) -> Vec<&str> {
-    out.lines().filter(|l| l.starts_with("!! SPEC EROSION")).collect()
 }
 
 /// The compiled Rooms workspace on branch `main`, with a few extra code files in the first commit.
