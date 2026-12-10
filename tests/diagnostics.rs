@@ -770,9 +770,9 @@ fn config_ambiguous_scope_is_err_through_check() {
 
 // ---- the ledger ----
 
-/// The 21 gated diagnostics: DESIGN §5's 18 core codes plus the three operational ones that exist by Phase 2
+/// The 20 gated diagnostics: DESIGN §5's 17 core codes plus the three operational ones that exist by Phase 2
 /// (`ConfigAmbiguousScope`, `PackStale`, `AmbiguousTestMatch`). `MergeDriverMissing` is deliberately not gated.
-const GATED: [&str; 21] = [
+const GATED: [&str; 20] = [
     "ForbiddenDependency",
     "ClosedWorldViolation",
     "VisibilityBreach",
@@ -790,7 +790,6 @@ const GATED: [&str; 21] = [
     "RuleConflict",
     "RuleRefuted",
     "LinkedTestUnrun",
-    "ChallengeOpen",
     "ConfigAmbiguousScope",
     "PackStale",
     "AmbiguousTestMatch",
@@ -823,13 +822,12 @@ const LEDGER: &[Entry] = &[
     ("RuleConflict", "test_belnap_polarity_and_subset_run", "tests/slotted.rs"),
     ("RuleRefuted", "test_belnap_polarity_and_subset_run", "tests/slotted.rs"),
     ("LinkedTestUnrun", "test_belnap_polarity_and_subset_run", "tests/slotted.rs"),
-    ("ChallengeOpen", "a_catch_in_an_implements_rule_bound_symbol_blocks_under_gate", "tests/amendments.rs"),
     ("ConfigAmbiguousScope", "config_ambiguous_scope_is_err_through_check", "tests/diagnostics.rs"),
     ("PackStale", "editing_the_bound_function_makes_the_bind_handle_pack_stale", "tests/amendments.rs"),
     ("AmbiguousTestMatch", "ambiguity_for_a_linked_test_warns_and_leaves_the_rule_unrun_in_every_mode", "tests/proofs_store.rs"),
 ];
 
-const AES: [&str; 7] = ["AE1", "AE2", "AE3", "AE4", "AE5", "AE6", "AE7"];
+const AES: [&str; 6] = ["AE1", "AE2", "AE3", "AE5", "AE6", "AE7"];
 
 /// Acceptance examples of the engine-amendments plan, each mapped to the passing tests that run it.
 const AE_LEDGER: &[Entry] = &[
@@ -842,10 +840,6 @@ const AE_LEDGER: &[Entry] = &[
     ("AE3", "deleted_rule_with_its_paragraph_stays_err_until_a_matching_tty_answer", "tests/amendments.rs"),
     ("AE3", "dropping_another_fact_changes_code_fp_and_reopens_the_challenge", "tests/amendments.rs"),
     ("AE3", "erosion_answers_are_refused_at_write_time_when_short_or_for_the_wrong_component", "tests/amendments.rs"),
-    ("AE4", "an_unbound_catch_is_info_in_check_gate_and_brief_and_the_gate_passes", "tests/amendments.rs"),
-    ("AE4", "a_catch_in_an_implements_rule_bound_symbol_blocks_under_gate", "tests/amendments.rs"),
-    ("AE4", "brief_lists_all_four_blocking_challenges_in_full_and_both_non_blocking_ones", "tests/amendments.rs"),
-    ("AE4", "brief_caps_only_the_non_blocking_challenges_at_three", "tests/amendments.rs"),
     ("AE5", "two_applies_started_together_both_land_in_the_same_ir_file", "tests/lock.rs"),
     ("AE5", "a_waiting_apply_revalidates_after_the_holder_changed_state_and_returns_pack_stale", "tests/lock.rs"),
     ("AE5", "every_cli_writer_exits_2_busy_after_ten_seconds_and_no_sigil_file_differs", "tests/lock.rs"),
@@ -887,14 +881,17 @@ fn from_disk(file: &str) -> Option<String> {
 
 #[test]
 fn every_gated_diagnostic_has_a_ledger_entry_naming_an_existing_test() {
-    assert_eq!(GATED.len(), 21);
+    assert_eq!(GATED.len(), 20);
     let set: std::collections::BTreeSet<&str> = GATED.iter().copied().collect();
-    assert_eq!(set.len(), 21, "GATED has duplicates");
+    assert_eq!(set.len(), 20, "GATED has duplicates");
     let p = ledger_problems(&GATED, LEDGER, &from_disk);
     assert!(p.is_empty(), "{p:#?}");
     // the one operational code outside the gate stays out of it
     let k = "MergeDriverMissing";
     assert!(!GATED.contains(&k) && !LEDGER.iter().any(|e| e.0 == k), "{k} is not a gated diagnostic");
+    // `ChallengeOpen` was removed with `catch_swallow` (3A): it is neither gated nor ledgered
+    let k = "ChallengeOpen";
+    assert!(!GATED.contains(&k) && !LEDGER.iter().any(|e| e.0 == k), "{k} no longer exists");
 }
 
 #[test]

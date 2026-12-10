@@ -1,5 +1,5 @@
 //! TypeScript/JS Tree-sitter extractor: exports, definitions, runtime imports, intra-repo re-exports,
-//! normalized-AST hashes (rename-immune) and deterministic challenge seeds (swallowed `catch`).
+//! normalized-AST hashes (rename-immune).
 use super::{file_hash, mk_def, mk_def_named, text, Def, Extractor, FileFacts, Imp, Lang, TestDecl};
 use tree_sitter::{Node, Parser};
 
@@ -18,14 +18,6 @@ impl Extractor for TsExtractor {
     }
     fn extract(&self, path: &str, src: &str) -> FileFacts {
         extract(path, src)
-    }
-}
-
-fn has_throw(n: Node) -> bool {
-    n.kind() == "throw_statement" || {
-        let mut c = n.walk();
-        let r = n.children(&mut c).any(has_throw);
-        r
     }
 }
 
@@ -304,7 +296,7 @@ pub fn extract(path: &str, src: &str) -> FileFacts {
             _ => decl_defs(st, src, &mut ff.defs),
         }
     }
-    // Deterministic challenge seeds: catch clauses whose body never rethrows. The same scan finds literal dynamic imports.
+    // Literal dynamic imports.
     let mut stack = vec![root];
     let mut dynamic: Vec<(usize, String)> = vec![];
     while let Some(n) = stack.pop() {
@@ -313,18 +305,12 @@ pub fn extract(path: &str, src: &str) -> FileFacts {
                 dynamic.push((n.start_byte(), spec));
             }
         }
-        if n.kind() == "catch_clause" && !n.child_by_field_name("body").map(has_throw).unwrap_or(false) {
-            let line = n.start_position().row + 1;
-            let enc = ff.defs.iter().find(|d| d.start <= line && line <= d.end).map(|d| d.name.clone()).unwrap_or("<module>".into());
-            ff.catches.push((line, enc));
-        }
         let mut c = n.walk();
         stack.extend(n.children(&mut c));
     }
-    ff.catches.sort();
     dynamic.sort();
     ff.imports.extend(dynamic.into_iter().map(|(_, spec)| Imp { spec, names: vec!["*".into()], star: false }));
-    // The first definition of a name in source order wins; catches above were named before duplicates were dropped.
+    // The first definition of a name in source order wins.
     let mut seen = std::collections::BTreeSet::new();
     ff.defs.retain(|d| seen.insert(d.name.clone()));
     collect_tests(root, src, Some(&[]), false, &mut ff.tests);
@@ -425,14 +411,6 @@ mod tests {
         let ff = extract("a.ts", "let d = 1;\nvar d = 2;\n");
         assert_eq!(ff.defs.len(), 1);
         assert_eq!(ff.defs[0].start, 1, "the first definition in source order is kept");
-    }
-
-    #[test]
-    fn a_swallowed_catch_inside_a_method_still_seeds_the_class() {
-        let src = "class Risky {\n  go() {\n    try { x(); } catch (e) { }\n  }\n}\n";
-        assert_eq!(extract("a.ts", src).catches, [(3, "Risky".to_string())]);
-        let dup = "function f() {}\nfunction f() { try { x(); } catch (e) { } }\n";
-        assert_eq!(extract("a.ts", dup).catches, [(2, "f".to_string())], "a dropped duplicate still names its catch");
     }
 
     #[test]

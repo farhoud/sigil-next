@@ -1,5 +1,5 @@
 //! `sigil brief` (Risk-First, zero composite scores) and `sigil answer` (TTY-gated human ownership ledger).
-use crate::challenge::{self, Challenge, ChallengeKind};
+use crate::challenge::{self, Challenge};
 use crate::kernel::{base_ir, check, rule_fp, stamped, Opts, World};
 use crate::store::{read_jsonl, write_jsonl, Answer, Binding, Fact, IrRow, Store};
 use std::collections::{BTreeMap, BTreeSet};
@@ -43,7 +43,7 @@ fn red_box(w: &World, base: &str, rep: &crate::kernel::Report) -> Option<String>
     let stamp = w
         .answers
         .iter()
-        .filter(|a| stamped(&a.answer, rep.challenges.iter().find(|c| c.id == a.challenge).map(|c| &c.idents).unwrap_or(&BTreeSet::new())))
+        .filter(|a| rep.challenges.iter().find(|c| c.id == a.challenge).is_some_and(|c| stamped(&a.answer, &c.idents)))
         .count();
     let unrun = rep.status_count("Unrun");
     let items = [
@@ -103,21 +103,22 @@ pub fn brief(w: &World, o: &BriefOpts) -> Result<String, String> {
     // Blocking challenges (rule-bound seeds, erosion) that no non-STAMPED answer has cleared come first and are never
     // capped; everything else (answered, non-rule-bound) shares the three-line cap. A selected erosion is one of a
     // selected component: `--component`, a component owning a `--files` file, or any when neither is given.
-    let in_sel = |c: &Challenge| match &c.file {
-        Some(f) => sel.contains(f),
-        None if !o.files.is_empty() => sel.iter().any(|f| w.file_comp.get(f) == Some(&c.comp)),
-        None => o.comp.as_ref().is_none_or(|x| *x == c.comp),
+    let in_sel = |c: &Challenge| {
+        if !o.files.is_empty() {
+            sel.iter().any(|f| w.file_comp.get(f) == Some(&c.comp))
+        } else {
+            o.comp.as_ref().is_none_or(|x| *x == c.comp)
+        }
     };
     let (blocking, rest): (Vec<&Challenge>, Vec<&Challenge>) =
         rep.challenges.iter().filter(|c| in_sel(c)).partition(|c| c.blocking && !challenge::cleared(w, c, true));
     let line = |c: &Challenge, tag: &str| {
         let a = w.answers.iter().find(|a| a.challenge == c.id && a.code_fp == c.code_fp);
         match a {
-            None if c.kind == ChallengeKind::Erosion => {
+            None => {
                 let dropped = c.idents.iter().cloned().collect::<Vec<_>>().join(", ");
                 format!("- OPEN {} ({}): facts dropped since base [{dropped}]. Why is dropping them safe? `sigil answer`{tag}", c.id, c.comp)
             }
-            None => format!("- OPEN {} ({}): a catch never rethrows. Why is swallowing safe? `sigil answer`{tag}", c.id, c.at()),
             Some(a) if stamped(&a.answer, &c.idents) => format!("- STAMPED {} answered {} by {}{tag}", c.id, a.kind, a.by),
             Some(a) => format!("- {} {} by {}{tag}", a.kind, c.id, a.by),
         }
@@ -230,7 +231,7 @@ pub fn record_answer_with(
 ) -> Result<(Answer, bool), String> {
     let _lock = crate::lock::acquire(root, wait)?;
     let Origin::Tty(user) = origin else {
-        return Err("AgentOriginRejected: `sigil answer` requires a real TTY; agent-origin answers never clear ChallengeOpen".into());
+        return Err("AgentOriginRejected: `sigil answer` requires a real TTY; agent-origin answers never clear an erosion challenge".into());
     };
     if !KINDS.contains(&kind) {
         return Err(format!("kind must be one of {KINDS:?}"));
@@ -262,12 +263,10 @@ pub fn record_answer_with(
         };
         return store_answer(root, a).map(|a| (a, st));
     }
-    let sd = challenge::find(&w, comp, challenge);
-    let (code_fp, rule, idents) = match (&sd, challenge.strip_prefix("rule:")) {
-        (Some(s), _) => (s.code_fp.clone(), None, s.idents.clone()),
-        (None, Some(r)) => (rule_fp(&w, comp, r), Some(r.to_string()), BTreeSet::new()),
-        _ => return Err(format!("unknown challenge `{challenge}`")),
+    let Some(r) = challenge.strip_prefix("rule:") else {
+        return Err(format!("unknown challenge `{challenge}`"));
     };
+    let (code_fp, rule, idents) = (rule_fp(&w, comp, r), Some(r.to_string()), BTreeSet::new());
     let a = Answer {
         comp: comp.into(),
         challenge: challenge.into(),

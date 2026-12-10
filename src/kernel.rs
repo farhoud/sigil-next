@@ -1,6 +1,6 @@
 //! Plain deterministic verification kernel (OLOG.md v0.3): 6 objects, 9 relations, Belnap polarity.
 //! Objects: Comp/Tag/Rule = strings, Sym = `file::name`, Target = `store::Target`, Test = `file::title`.
-use crate::challenge::{self, Challenge, ChallengeKind};
+use crate::challenge::{self, Challenge};
 use crate::config::{self, glob, Config, Strict};
 use crate::design::{Design, Facet};
 use crate::evidence;
@@ -143,7 +143,7 @@ pub struct Report {
     pub diags: Vec<Diag>,
     /// `Comp:rule` → Open | Proven | Refuted | Conflict | Unrun
     pub rules: BTreeMap<String, &'static str>,
-    /// Every challenge from the one producer (`challenge::produce`), open or answered; filled in both `check` modes.
+    /// Every challenge from the one producer (`challenge::produce_with`), open or answered; filled in both `check` modes.
     pub challenges: Vec<Challenge>,
     /// Sorted `(file, specifier)` of configured-local imports that resolve to no file, over files owned by a managed
     /// component. Filled in full mode only (code facts are not observed in `--design-only`); never an error (KD5).
@@ -492,7 +492,7 @@ pub fn check(w: &World, o: &Opts) -> Result<Report, String> {
 
     // ---- Erosion: a component below its base fact count, cleared only by a TTY answer to `erosion:<Comp>`.
     r.challenges = challenge::produce_with(w, &base_rows, &blocked);
-    for c in r.challenges.iter().filter(|c| c.kind == ChallengeKind::Erosion) {
+    for c in &r.challenges {
         if !challenge::cleared(w, c, o.gate) {
             let (old, cur) = (challenge::base_facts(&base_rows, &c.comp).len(), challenge::current_facts(w, &c.comp).len());
             let msg = format!(
@@ -816,19 +816,6 @@ pub fn check(w: &World, o: &Opts) -> Result<Report, String> {
     r.diags.extend(law4);
     r.diags.extend(ambiguity_diags(w, &w.ambiguous).into_iter().filter(|d| r.rules.contains_key(&d.at)));
 
-    // Challenges: only a blocking one (rule-bound seed) is `Err` under `--gate`; the rest are Info.
-    let mut open = vec![];
-    for c in r.challenges.iter().filter(|c| c.kind != ChallengeKind::Erosion) {
-        if !challenge::cleared(w, c, o.gate) {
-            let msg = if c.blocking {
-                format!("{} unanswered (non-rethrowing catch in a rule-bound symbol)", c.id)
-            } else {
-                format!("{} unanswered (non-rethrowing catch)", c.id)
-            };
-            open.push(Diag::new("ChallengeOpen", if o.gate && c.blocking { Sev::Err } else { Sev::Info }, c.at(), msg));
-        }
-    }
-    r.diags.extend(open);
     Ok(finish(r))
 }
 

@@ -1,5 +1,5 @@
 //! Python Tree-sitter extractor: definitions, exports (convention plus a literal `__all__` override), runtime imports,
-//! re-exports, tests, swallowed-handler seeds and the normalized hash as neutral facts (2B KTD2, KTD3). Pure over one
+//! re-exports, tests and the normalized hash as neutral facts (2B KTD2, KTD3). Pure over one
 //! file; import resolution lives in `crate::resolve::py`.
 use super::{file_hash, mk_def_named, text, Def, Extractor, FileFacts, Imp, Lang, TestDecl};
 use std::collections::BTreeSet;
@@ -203,14 +203,6 @@ fn collect_imports(n: Node, src: &str, out: &mut Vec<Imp>) {
                 collect_imports(ch, src, out);
             }
         }
-    }
-}
-
-fn has_raise(n: Node) -> bool {
-    n.kind() == "raise_statement" || {
-        let mut c = n.walk();
-        let r = n.children(&mut c).any(has_raise);
-        r
     }
 }
 
@@ -456,18 +448,6 @@ pub fn extract(path: &str, src: &str) -> FileFacts {
     let implemented: BTreeSet<String> = scan.cands.iter().filter(|c| !c.overload).map(|c| c.def.name.clone()).collect();
     let all_defs: Vec<Def> = scan.cands.into_iter().filter(|c| !c.overload || !implemented.contains(&c.def.name)).map(|c| c.def).collect();
     collect_imports(root, src, &mut ff.imports);
-    // Swallowed-handler seeds: `except` / `except*` clauses whose body never raises, named before duplicates are dropped.
-    let mut stack = vec![root];
-    while let Some(n) = stack.pop() {
-        if matches!(n.kind(), "except_clause" | "except_group_clause") && !has_raise(n) {
-            let line = n.start_position().row + 1;
-            let enc = all_defs.iter().find(|d| d.start <= line && line <= d.end).map(|d| d.name.clone()).unwrap_or("<module>".into());
-            ff.catches.push((line, enc));
-        }
-        let mut c = n.walk();
-        stack.extend(n.children(&mut c));
-    }
-    ff.catches.sort();
     // The first definition of a name in source order wins.
     let mut seen = BTreeSet::new();
     ff.defs = all_defs.into_iter().filter(|d| seen.insert(d.name.clone())).collect();
@@ -698,21 +678,6 @@ mod tests {
         let flag = |id: &str| ff.tests.iter().find(|t| t.title_path.join(".") == id).unwrap().parameterized;
         assert!(flag("TestBooking.test_window") && flag("test_bare") && flag("TestAll.test_one"));
         assert!(!flag("test_smoke") && !flag("TestBooking.test_rejects_overlap") && !flag("TestBooking.TestNested.test_deep"));
-    }
-
-    #[test]
-    fn a_swallowed_handler_is_a_catch_seed_and_a_reraise_is_not() {
-        let src = "def risky():\n    try:\n        x()\n    except ValueError:\n        pass\n\ndef careful():\n    try:\n        x()\n    except ValueError:\n        raise\n\ndef group():\n    try:\n        x()\n    except* OSError:\n        log()\n\nclass Svc:\n    def go(self):\n        try:\n            x()\n        except Exception as e:\n            print(e)\n\ntry:\n    y()\nexcept KeyError:\n    pass\n";
-        let ff = extract("a.py", src);
-        assert_eq!(ff.catches, [(4, "risky".to_string()), (16, "group".to_string()), (23, "Svc".to_string()), (28, "<module>".to_string())], "AE4 facts");
-    }
-
-    #[test]
-    fn a_dropped_duplicate_still_names_its_catch() {
-        let src = "def f(): pass\ndef f():\n    try:\n        x()\n    except E:\n        pass\n";
-        let ff = extract("a.py", src);
-        assert_eq!(ff.catches, [(5, "f".to_string())]);
-        assert_eq!(ff.defs.len(), 1);
     }
 
     fn imps(src: &str) -> Vec<(String, Vec<String>, bool)> {

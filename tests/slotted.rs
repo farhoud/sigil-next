@@ -364,39 +364,21 @@ fn test_anti_gaming_hollowing_and_answers() {
             && brief.lines().next().unwrap().contains("Rules/Forbids dropped 1")
     );
 
-    // (d) non-TTY `sigil answer` is rejected; <40-char / identifier-free answers are STAMPED
+    // (d) non-TTY `sigil answer` is rejected, persisted nothing, and still rejected for an erosion id
     let ws = fixture("slotted-implementation", "t4d");
     ws.config_components(json!({"Booking": {"scope": ["src/booking.ts"]}}));
-    ws.write("src/booking.ts", &(ws.read("src/booking.ts") + "\nfunction doThing() {}\nexport function risky() {\n  try { doThing(); } catch (e) { }\n}\n"));
-    // `catch_swallow` blocks only inside a rule-bound symbol: compile so `r_window` is active, then bind `risky` to it
-    let st = ws.compile(&impl_golden, &impl_bind);
-    assert_eq!(st.fallbacks, 0, "{st:?}");
-    let r = ws.apply(
-        &json!({"pack_id": "direct", "items": [{"new": "ImplementsRule", "comp": "Booking", "rule": "r_window", "sym": "src/booking.ts::risky"}]}).to_string(),
-    );
-    assert_eq!(r["committed"].as_array().unwrap().len(), 1, "{r}");
-    let ch = "seed:catch-swallow:src/booking.ts::risky";
-    let (code, _, err) =
-        ws.run(&["answer", "Booking", ch, "--kind", "DEFENDED", "--text", "risky swallows the doThing failure on purpose because upstream retries"]);
+    let (code, _, err) = ws.run(&[
+        "answer",
+        "Booking",
+        "erosion:Booking",
+        "--kind",
+        "DEFENDED",
+        "--text",
+        "the window rule was dropped on purpose because upstream owns it now",
+    ]);
     assert_eq!(code, 2);
     assert!(err.contains("AgentOriginRejected"), "{err}");
     assert!(!ws.root.join(".sigil/answers/Booking.jsonl").exists(), "agent-origin answers are never persisted");
-    let open = ws.check(&["--gate", "--base", ws.root.to_str().unwrap()]);
-    assert_eq!((open.of("ChallengeOpen").len(), open.of("ChallengeOpen")[0].0.as_str()), (1, "Err"));
-    assert_eq!(ws.check(&[]).of("ChallengeOpen")[0].0, "Info", "surface-only without --gate");
-    let tty = || sigil::brief::Origin::Tty("alice".into());
-    let rec = |text: &str| sigil::brief::record_answer(&ws.root, "Booking", ch, "DEFENDED", text, tty()).unwrap().1;
-    assert!(rec("fine"), "<40 chars is STAMPED");
-    assert!(rec("This is perfectly fine because it is harmless and was reviewed."), ">=40 chars but cites no identifier is STAMPED");
-    let gate = |w: &Ws| w.check(&["--gate", "--base", w.root.to_str().unwrap()]).of("ChallengeOpen").len();
-    assert_eq!(gate(&ws), 1, "a STAMPED answer never clears the gate");
-    let brief = ws.run(&["brief", "--component", "Booking"]).1;
-    assert!(brief.contains("STAMPED seed:catch-swallow"), "{brief}");
-    assert!(!rec("risky swallows the doThing failure on purpose because upstream retries"), "cites risky/doThing => not STAMPED");
-    assert_eq!(gate(&ws), 0);
-    // a FIXED/DEFENDED answer is bound to code_fp: editing the challenged function reopens it
-    ws.replace("src/booking.ts", "doThing(); }", "doThing(); doThing(); }");
-    assert_eq!(gate(&ws), 1);
     assert!(sigil::kernel::stamped("short", &Default::default()));
 }
 

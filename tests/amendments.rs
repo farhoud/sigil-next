@@ -394,174 +394,52 @@ fn tested_by_each_and_substitution_titles_are_not_indexed() {
     assert!(broken_tests(&ws).is_empty());
 }
 
-// ---- U6: challenge producer and rule-bound `catch` (KTD9, KTD10) ----
+// ---- 3A U1: `catch_swallow` and `ChallengeOpen` are gone (AE1) ----
 
 const RISKY: &str = "function helper() {}\nexport function risky() {\n  try { helper(); } catch (e) { }\n}\n";
-const RISKY_ID: &str = "seed:catch-swallow:src/rooms/impl.ts::risky";
+const SEED_ID: &str = "seed:catch-swallow:src/rooms/impl.ts::risky";
+const SEED_TEXT: &str = "risky swallows the helper failure on purpose because the caller retries it";
 
-/// `base` plus a swallowing `catch` inside `risky` (unbound until a test binds it).
-fn with_catch(tag: &str) -> Ws {
-    let ws = base(tag);
+#[test]
+fn a_swallowing_catch_raises_and_lists_nothing() {
+    let ws = base("u1-no-catch");
     ws.write("src/rooms/impl.ts", &format!("{IMPL}{RISKY}"));
-    ws
-}
-
-fn bind_new(ws: &Ws, item: Value) {
-    let r = ws.apply(&json!({"pack_id": "direct", "items": [item]}).to_string());
-    assert_eq!(r["committed"].as_array().unwrap().len(), 1, "{r}");
-}
-
-fn bind_rule(ws: &Ws, rule: &str, sym: &str) {
-    bind_new(ws, json!({"new": "ImplementsRule", "comp": "Rooms", "rule": rule, "sym": sym}));
-}
-
-fn bind_tag(ws: &Ws, tag: &str, sym: &str) {
-    bind_new(ws, json!({"new": "Implements", "comp": "Rooms", "tag": tag, "sym": sym}));
-}
-
-/// `(severity, at)` of every `ChallengeOpen`, plain or under `--gate`.
-fn open(ws: &Ws, gate: bool) -> Vec<(String, String)> {
-    let c = if gate { ws.check(&["--gate", "--base", ws.root.to_str().unwrap()]) } else { ws.check(&[]) };
-    c.of("ChallengeOpen").into_iter().map(|d| (d.0, d.1)).collect()
-}
-
-/// The catch is Info everywhere (plain, gate) and `brief` still lists it.
-fn assert_info_only(ws: &Ws) {
-    assert_info_only_with(ws, 0);
-}
-
-/// `gate_code` is the gate's exit code from every other finding; the catch itself never contributes.
-fn assert_info_only_with(ws: &Ws, gate_code: i32) {
-    let at = "src/rooms/impl.ts:";
-    for gate in [false, true] {
-        let o = open(ws, gate);
-        assert_eq!(o.len(), 1, "gate={gate}: {o:?}");
-        assert_eq!(o[0].0, "Info", "gate={gate}: {o:?}");
-        assert!(o[0].1.starts_with(at), "{o:?}");
+    for args in [&["--gate", "--base"][..], &[][..]] {
+        let mut a = args.to_vec();
+        if !a.is_empty() {
+            a.push(ws.root.to_str().unwrap());
+        }
+        let c = ws.check(&a);
+        assert!(c.of("ChallengeOpen").is_empty(), "{:?}", c.all());
+        assert_eq!(c.code, 0, "{:?}", c.all());
     }
-    let g = ws.check(&["--gate", "--base", ws.root.to_str().unwrap()]);
-    assert_eq!(g.code, gate_code, "an unbound catch never fails the gate: {:?}", g.all());
     let (_, brief, _) = ws.run(&["brief", "--component", "Rooms"]);
-    assert!(brief.contains(&format!("OPEN {RISKY_ID}")), "{brief}");
-}
-
-fn assert_blocking(ws: &Ws) {
-    assert_eq!(open(ws, false).iter().map(|o| o.0.as_str()).collect::<Vec<_>>(), ["Info"], "surface-only without --gate");
-    let o = open(ws, true);
-    assert_eq!(o.len(), 1, "{o:?}");
-    assert_eq!(o[0].0, "Err", "{o:?}");
-    assert_eq!(ws.check(&["--gate", "--base", ws.root.to_str().unwrap()]).code, 1);
+    assert!(!brief.contains("catch") && !brief.contains("seed:"), "{brief}");
 }
 
 #[test]
-fn an_unbound_catch_is_info_in_check_gate_and_brief_and_the_gate_passes() {
-    assert_info_only(&with_catch("u6-unbound"));
-}
-
-#[test]
-fn a_catch_in_an_implements_rule_bound_symbol_blocks_under_gate() {
-    let ws = with_catch("u6-bound");
-    bind_rule(&ws, "r_rooms", "src/rooms/impl.ts::risky");
-    assert_blocking(&ws);
-}
-
-#[test]
-fn a_binding_to_an_unknown_rule_id_does_not_make_the_symbol_rule_bound() {
-    let ws = with_catch("u6-unknown-rule");
-    bind_rule(&ws, "r_does_not_exist", "src/rooms/impl.ts::risky");
-    // the dangling rule id is its own Err (`DanglingRef`); the catch stays Info
-    assert_eq!(ws.check(&[]).of("DanglingRef").len(), 1);
-    assert_info_only_with(&ws, 1);
-}
-
-#[test]
-fn a_rule_whose_row_is_stale_is_not_active() {
-    let ws = with_catch("u6-stale-rule");
-    bind_rule(&ws, "r_rooms", "src/rooms/impl.ts::risky");
-    ws.replace("app.sigil", "Rooms keeps one *rooms rule*.", "Rooms keeps one *rooms rule*, reworded.");
-    assert!(!ws.check(&[]).of("IrStale").is_empty());
-    assert_eq!(open(&ws, true).iter().map(|o| o.0.as_str()).collect::<Vec<_>>(), ["Info"], "a stale row feeds no active rule");
-}
-
-#[test]
-fn implements_of_a_tag_in_an_active_rule_facet_blocks_and_one_in_no_rule_facet_does_not() {
-    // `rooms rule` is defined by the facet whose row holds r_rooms
-    let ws = with_catch("u6-tag-in-rule");
-    bind_tag(&ws, "rooms rule", "src/rooms/impl.ts::risky");
-    assert_blocking(&ws);
-    // the transactional-entry Tag appears only in the interface facet, which holds no Rule
-    let ws = with_catch("u6-tag-not-in-rule");
-    bind_tag(&ws, TAG, "src/rooms/impl.ts::risky");
-    assert_info_only(&ws);
-}
-
-#[test]
-fn the_agent_written_rule_tag_has_no_effect() {
-    // golden Rule.tag is "x": the real Tag of the facet still blocks
-    let ws = with_catch("u6-ruletag-x");
-    assert!(ws.read(".sigil/ir/Rooms.jsonl").contains("\"tag\":\"x\""));
-    bind_tag(&ws, "rooms rule", "src/rooms/impl.ts::risky");
-    assert_blocking(&ws);
-    // pointing Rule.tag at the interface Tag does not make that Tag rule-bound
-    let ws = with_catch("u6-ruletag-points");
-    tamper(&ws, "Rooms", "r_rooms", &|v| v["facts"][0]["Rule"]["tag"] = json!(TAG));
-    bind_tag(&ws, TAG, "src/rooms/impl.ts::risky");
-    assert_info_only(&ws);
-}
-
-#[test]
-fn a_binding_through_an_export_alias_resolves_to_the_definition() {
-    // barrel re-export alias
-    let ws = with_catch("u6-alias-reexport");
-    ws.write("src/rooms/alias.ts", "export { risky as safeName } from \"./impl\";\n");
-    bind_rule(&ws, "r_rooms", "src/rooms/alias.ts::safeName");
-    assert_blocking(&ws);
-    // local `export { inner as outer }`
-    let ws = base("u6-alias-local");
-    ws.write(
-        "src/rooms/impl.ts",
-        &format!("{IMPL}function helper() {{}}\nfunction inner() {{\n  try {{ helper(); }} catch (e) {{ }}\n}}\nexport {{ inner as outer }};\n"),
-    );
-    bind_rule(&ws, "r_rooms", "src/rooms/impl.ts::outer");
-    let o = open(&ws, true);
-    assert_eq!((o.len(), o[0].0.as_str()), (1, "Err"), "{o:?}");
-}
-
-#[test]
-fn a_module_level_catch_is_never_rule_bound() {
-    let ws = base("u6-module");
-    ws.write("src/rooms/top.ts", "function helper() {}\ntry { helper(); } catch (e) { }\nexport function other() { return 1; }\n");
-    bind_rule(&ws, "r_rooms", "src/rooms/top.ts::other");
-    // an adversarial hand-written binding to the pseudo-symbol must not bind it either
-    let p = ".sigil/bindings/Rooms.jsonl";
-    ws.write(p, &(ws.read(p) + "{\"kind\":\"ImplementsRule\",\"comp\":\"Rooms\",\"rule\":\"r_rooms\",\"sym\":\"src/rooms/top.ts::<module>\",\"h\":\"\"}\n"));
-    for gate in [false, true] {
-        let o = open(&ws, gate);
-        assert_eq!(o.len(), 1, "{o:?}");
-        assert_eq!(o[0].0, "Info", "gate={gate}: a `<module>` catch is never rule-bound: {o:?}");
-    }
-}
-
-#[test]
-fn report_challenges_are_the_one_list_brief_and_answer_read() {
-    let ws = with_catch("u6-report");
-    bind_rule(&ws, "r_rooms", "src/rooms/impl.ts::risky");
-    let w = sigil::kernel::World::load(&ws.root).unwrap();
-    let rep = sigil::kernel::check(&w, &sigil::kernel::Opts::default()).unwrap();
-    assert_eq!(rep.challenges.len(), 1);
-    let c = &rep.challenges[0];
-    assert_eq!((c.id.as_str(), c.comp.as_str(), c.blocking), (RISKY_ID, "Rooms", true));
-    assert_eq!((c.file.as_deref(), c.line), (Some("src/rooms/impl.ts"), 5));
-    assert!(c.idents.contains("helper"), "{:?}", c.idents);
-    // `record_answer` resolves the id through the same producer and stores the producer's code_fp
-    let text = "risky swallows the helper failure on purpose because the caller retries it";
-    let (a, st) = sigil::brief::record_answer(&ws.root, "Rooms", RISKY_ID, "DEFENDED", text, sigil::brief::Origin::Tty("alice".into())).unwrap();
-    assert_eq!((a.code_fp.as_str(), st), (c.code_fp.as_str(), false));
-    assert_eq!(open(&ws, true).len(), 0, "a real answer clears the blocking seed");
-    // a catch outside the producer's list is unknown
-    let e =
-        sigil::brief::record_answer(&ws.root, "Rooms", "seed:catch-swallow:src/rooms/impl.ts::nope", "DEFENDED", text, sigil::brief::Origin::Tty("a".into()));
+fn a_seed_challenge_id_is_unknown_and_writes_nothing() {
+    let ws = base("u1-seed-unknown");
+    ws.write("src/rooms/impl.ts", &format!("{IMPL}{RISKY}"));
+    let e = sigil::brief::record_answer(&ws.root, "Rooms", SEED_ID, "DEFENDED", SEED_TEXT, tty());
     assert!(e.unwrap_err().contains("unknown challenge"));
+    assert!(!ws.root.join(".sigil/answers/Rooms.jsonl").exists(), "nothing is persisted for an unknown id");
+}
+
+#[test]
+fn an_old_seed_row_in_the_ledger_is_inert() {
+    let ws = base("u1-seed-row");
+    ws.write("src/rooms/impl.ts", &format!("{IMPL}{RISKY}"));
+    let row = json!({"comp": "Rooms", "challenge": SEED_ID, "code_fp": "deadbeef", "kind": "DEFENDED", "by": "tty:alice", "answer": SEED_TEXT});
+    let p = ws.root.join(".sigil/answers/Rooms.jsonl");
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(&p, format!("{row}\n")).unwrap();
+    let before = std::fs::read_to_string(&p).unwrap();
+    let c = ws.check(&["--gate", "--base", ws.root.to_str().unwrap()]);
+    assert_eq!((c.code, c.of("MalformedStateRow").len()), (0, 0), "{:?}", c.all());
+    let (_, brief, _) = ws.run(&["brief", "--base", ws.root.to_str().unwrap()]);
+    assert!(!brief.contains("seed:") && !brief.contains("STAMPED"), "{brief}");
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), before);
 }
 
 // ---- U7: erosion challenge and anti-hollowing (KTD11, KTD12) ----
@@ -776,25 +654,6 @@ fn a_lone_same_key_downgrade_is_one_err_in_every_mode_and_no_answer_clears_it() 
 
 // ---- U8: `brief` blocking list and visible rule counts (KTD13, KTD14) ----
 
-/// `base` plus `bound + unbound` exported functions `c0..` each holding a swallowing `catch`; `c0..c{bound}` are bound
-/// to the active rule `r_rooms` (their challenges block), the rest are unbound (non-blocking).
-fn catches(tag: &str, bound: usize, unbound: usize) -> Ws {
-    let ws = base(tag);
-    let mut src = format!("{IMPL}function helper() {{}}\n");
-    for i in 0..bound + unbound {
-        src += &format!("export function c{i}() {{\n  try {{ helper(); }} catch (e) {{ }}\n}}\n");
-    }
-    ws.write("src/rooms/impl.ts", &src);
-    for i in 0..bound {
-        bind_rule(&ws, "r_rooms", &format!("src/rooms/impl.ts::c{i}"));
-    }
-    ws
-}
-
-fn cid(i: usize) -> String {
-    format!("seed:catch-swallow:src/rooms/impl.ts::c{i}")
-}
-
 /// The lines of brief's `## Ownership challenges` section.
 fn challenge_lines(brief: &str) -> Vec<String> {
     let sec = brief.split("## Ownership challenges").nth(1).unwrap_or_else(|| panic!("no challenges section: {brief}"));
@@ -805,58 +664,6 @@ fn brief_of(ws: &Ws, extra: &[&str]) -> Vec<String> {
     let mut a = vec!["brief"];
     a.extend(extra);
     challenge_lines(&ws.run(&a).1)
-}
-
-#[test]
-fn brief_lists_all_four_blocking_challenges_in_full_and_both_non_blocking_ones() {
-    let ws = catches("u8-four-two", 4, 2);
-    let lines = brief_of(&ws, &["--component", "Rooms"]);
-    assert_eq!(lines.len(), 6, "{lines:?}");
-    for i in 0..4 {
-        let l = lines.iter().find(|l| l.contains(&cid(i))).unwrap_or_else(|| panic!("c{i} missing: {lines:?}"));
-        assert!(l.starts_with("- OPEN") && l.contains("[blocking]") && l.contains("src/rooms/impl.ts:"), "{l}");
-    }
-    for i in 4..6 {
-        let l = lines.iter().find(|l| l.contains(&cid(i))).unwrap_or_else(|| panic!("c{i} missing: {lines:?}"));
-        assert!(!l.contains("[blocking]"), "{l}");
-    }
-    assert!(lines[..4].iter().all(|l| l.contains("[blocking]")), "blocking first: {lines:?}");
-}
-
-#[test]
-fn brief_caps_only_the_non_blocking_challenges_at_three() {
-    let ws = catches("u8-cap", 4, 5);
-    let lines = brief_of(&ws, &["--component", "Rooms"]);
-    assert_eq!(lines.len(), 7, "{lines:?}");
-    assert_eq!(lines.iter().filter(|l| l.contains("[blocking]")).count(), 4, "{lines:?}");
-    assert!((0..4).all(|i| lines.iter().any(|l| l.contains(&cid(i)) && l.contains("[blocking]"))), "{lines:?}");
-}
-
-#[test]
-fn a_blocking_challenge_answered_non_stamped_joins_the_capped_group() {
-    const TEXT: &str = "c0 swallows the helper failure on purpose because the caller retries it";
-    let rec = |ws: &Ws, i: usize, text: &str| sigil::brief::record_answer(&ws.root, "Rooms", &cid(i), "DEFENDED", text, tty()).unwrap().1;
-    // capped group {answered c0, u5, u6, u7} has four members: only the three OPEN ones show
-    let ws = catches("u8-answered-cap", 5, 3);
-    assert!(!rec(&ws, 0, TEXT));
-    let lines = brief_of(&ws, &["--component", "Rooms"]);
-    assert_eq!(lines.len(), 7, "{lines:?}");
-    assert_eq!(lines.iter().filter(|l| l.contains("[blocking]")).count(), 4, "{lines:?}");
-    assert!(!lines.iter().any(|l| l.contains(&cid(0))), "the answered one is cut by the cap: {lines:?}");
-    // with room under the cap it shows, unmarked
-    let ws = catches("u8-answered-show", 5, 1);
-    assert!(!rec(&ws, 0, TEXT));
-    let lines = brief_of(&ws, &["--component", "Rooms"]);
-    assert_eq!(lines.len(), 6, "{lines:?}");
-    let l = lines.iter().find(|l| l.contains(&cid(0))).unwrap();
-    assert!(l.contains("DEFENDED") && !l.contains("[blocking]"), "{l}");
-    assert_eq!(lines.iter().filter(|l| l.contains("[blocking]")).count(), 4, "{lines:?}");
-    // a STAMPED answer still blocks under the gate, so it stays in the blocking list
-    assert!(rec(&ws, 1, "this was reviewed carefully and the change is perfectly harmless in every way"));
-    let lines = brief_of(&ws, &["--component", "Rooms"]);
-    let l = lines.iter().find(|l| l.contains(&cid(1))).unwrap();
-    assert!(l.starts_with("- STAMPED") && l.contains("[blocking]"), "{l}");
-    assert_eq!(lines.iter().filter(|l| l.contains("[blocking]")).count(), 4, "{lines:?}");
 }
 
 #[test]

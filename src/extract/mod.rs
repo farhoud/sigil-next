@@ -100,8 +100,6 @@ pub struct FileFacts {
     /// `(exported alias, original name or "*", spec)`.
     pub reexports: Vec<(String, String, String)>,
     pub star_from: Vec<String>,
-    /// `(line, enclosing def or "<module>")` of every swallowed/non-rethrowing catch.
-    pub catches: Vec<(usize, String)>,
     /// Declared tests in source order.
     pub tests: Vec<TestDecl>,
     pub mods: Vec<ModDecl>,
@@ -265,7 +263,7 @@ mod tests {
 
     #[test]
     fn facts_round_trip_through_serde_json_and_compare_equal() {
-        let ts_src = "export const a = 1;\ndescribe.each([1])('A', () => { it('b', () => {}); });\ntry { f(); } catch (e) {}\n";
+        let ts_src = "export const a = 1;\ndescribe.each([1])('A', () => { it('b', () => {}); });\n";
         let rs_src = "mod inner { pub fn f() {} }\n#[cfg(test)] mod tests { #[test] fn t() {} }\n#[path = \"x.rs\"] mod x;\n";
         for (p, src) in [("a.test.ts", ts_src), ("lib.rs", rs_src)] {
             let ff = extractor_for(p).unwrap().extract(p, src);

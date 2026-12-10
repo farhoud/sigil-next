@@ -332,35 +332,6 @@ fn ae3_python_test_ids_resolve_the_parameterized_test_is_indexed_once_and_the_ba
     }
 }
 
-const RISKY_PY: &str = "def helper():\n    pass\n\n\ndef risky():\n    try:\n        helper()\n    except ValueError:\n        pass\n";
-
-#[test]
-fn ae4_a_swallowed_python_handler_blocks_under_gate_only_inside_a_rule_bound_symbol() {
-    let f = py();
-    let ws = base(&f, "ae4");
-    let impl_py = ws.read("src/rooms/impl.py");
-    ws.write("src/rooms/impl.py", &format!("{impl_py}\n\n{RISKY_PY}"));
-    let gate = |ws: &Ws| ws.check(&["--gate", "--base", ws.root.to_str().unwrap()]);
-    let open = |c: &Chk| c.of("ChallengeOpen").into_iter().map(|d| (d.0, d.1)).collect::<Vec<_>>();
-    // Unbound: the finding stays Info under the gate and does not fail it.
-    let c = gate(&ws);
-    let o = open(&c);
-    assert_eq!(o.len(), 1, "{:?}", c.all());
-    assert_eq!(o[0].0, "Info");
-    assert!(o[0].1.starts_with("src/rooms/impl.py:"), "{o:?}");
-    // Bound to an active rule: it blocks.
-    apply_one(&ws, json!({"new": "ImplementsRule", "comp": "Rooms", "rule": "r_rooms", "sym": "src/rooms/impl.py::risky"}));
-    let c = gate(&ws);
-    let o = open(&c);
-    assert_eq!(o.len(), 1, "{:?}", c.all());
-    assert_eq!(o[0].0, "Err", "a blocking ownership challenge");
-    assert_eq!(c.code, 1);
-    // The same handler ending in `raise` raises none.
-    ws.write("src/rooms/impl.py", &format!("{impl_py}\n\n{}", RISKY_PY.replace("        pass\n", "        raise\n")));
-    let c = gate(&ws);
-    assert!(open(&c).is_empty(), "{:?}", c.all());
-}
-
 #[test]
 fn a_python_class_method_binding_resolves_and_a_missing_one_is_broken() {
     let ws = py_single("method", &[("src/app/rooms.py", "class Room:\n    def archive(self):\n        return 1\n")], json!({"scope": ["src/**"]}));
