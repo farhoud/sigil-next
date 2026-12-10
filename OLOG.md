@@ -1,20 +1,20 @@
 # Sigil v2 Formal Olog (Ontology Log)
 
-**Status:** Validated Architecture v0.5 (1-to-1 with [DESIGN.md](./DESIGN.md) & [VALIDATION_REPORT.md](./VALIDATION_REPORT.md))  
+**Status:** Validated Architecture v0.6 (1-to-1 with [DESIGN.md](./DESIGN.md) & [PROBLEM.md](./PROBLEM.md))  
 **Grounded in:** [PROBLEM.md](./PROBLEM.md) · [DESIGN.md](./DESIGN.md)  
-**Notation:** Spivak-style Ontology Log realized directly in a plain deterministic Rust kernel (6 objects, 9 relations, Belnap 2-bit polarity, 18 core diagnostics plus 2 operational ones in the 20-diagnostic Phase 1 gate — zero `egglog` in v0.1)
+**Notation:** Spivak-style Ontology Log realized directly in a plain deterministic Rust kernel (6 objects, 9 relations, Belnap 2-bit polarity, 20 v0.1 diagnostics since Phase 3A removed `catch_swallow`/`ChallengeOpen` — zero `egglog` in v0.1)
 
 ---
 
 ## 1. Purpose
 
-This Olog defines the exact, empirically validated mathematical model of Sigil v2 v0.5. Every object is a Rust domain type, every arrow/span is a stored or observed relation in `sigil-engine`, and every axiom maps directly to a concrete diagnostic:
+This Olog defines the exact, empirically validated mathematical model of Sigil v2 v0.6. Every object is a Rust domain type, every arrow/span is a stored or observed relation in `sigil-engine`, and every axiom maps directly to a concrete diagnostic:
 
-- **Honest Scope:** Verifies **architecture + test linkage + human ownership** (empirical testing on real 7-file `slotted` showed ~9% of facets formalize into relational architecture facts; the rest are domain behavior verified via linked executable tests and human review).
+- **Honest Scope (4 Pillars):** Verifies **architecture, boundaries, test linkage, and human-approved contract stability** so humans keep a compact readable model of big code and agents cannot drift or go out of scope (empirical testing on real 7-file `slotted` showed ~9% of facets formalize into relational architecture facts; the rest are domain behavior verified via linked executable tests and human review).
 - **Vocabulary vs Code Dependency Split:** Sigil 0.9.0 `@import` (`uses`) is strictly separated from explicit code dependency (`Depends` / `Imports { subject, tag }`), eliminating false positives on valid multi-component designs.
 - **Dialect, Not Compatibility Claim:** The authored language is Sigil 0.9.0 grammar with v2 tag-resolution and formatting semantics (multi-line tags, final-token plural/possessive inflection, case-insensitive matching with ALL-CAPS acronyms exact, widened `*Tag*` delimiters, and a workspace-wide component-name guard). A file valid under 0.9 can gain references or gain errors (duplicate-by-case definitions, widened-delimiter collisions); no mode reproduces upstream 0.9.0 tag semantics.
 - **Explicit Non-Committing Boundary:** `goal` and `decisions` prose paragraphs sit outside compilation (`IrStale` never fires on them); `decisions` Concept Tag groups enter only to validate `Waives` and select tag-linked rationale in `sigil brief`.
-- **Human Ownership First:** Behavioral verification uses a **Belnap 2-bit polarity** (`Proven` exclusively from fresh executable tests; durable `Refuted` tombstones from failing tests or human answers) — never fake green LLM `Inferred` badges.
+- **Executable Proof + Human Contract Sign-Off:** Behavioral verification uses a **Belnap 2-bit polarity** (`Proven` exclusively from fresh executable tests; durable `Refuted` tombstones from failing tests or human overrides) — never fake green LLM `Inferred` badges and never AST quizzes on routine code.
 
 ---
 
@@ -51,7 +51,7 @@ flowchart LR
 
     Rule -->|"binds (TestedBy)"| Test["an executable Test"]
     Rule -->|"polarity (Belnap {t,f}²)"| Pol["Belnap Polarity (Open / Unrun / Proven / Refuted / Conflict)"]
-    Rule -->|"challenge (human Q&A + rule link)"| Ans["Human Answer (DEFENDED / FIXED / ACCEPTED-RISK / REFUTED)"]
+    Rule -->|"sign-off / override (TTY)"| Ans["Human Sign-Off (erosion:<Comp> approval / REFUTED override)"]
 ```
 
 ---
@@ -117,25 +117,25 @@ For every managed component $c$:
 2. **Fail-Closed Anchor & Probe Soundness:** Every `Anchor` fingerprint must match disk, and every `Probe { glob, pattern, expect }` must match ≥1 file (an invalid glob matches none) AND satisfy `present`/`absent` (`AnchorLost`, `Err`).
 3. **Reverse Completeness (Ratcheted):** Every `i_exports(c, s)` must be covered by an active `Claim` owned by $c$, a valid `Waives(c, s, g)`, `exclude`, or a frozen `RatchetBaseline` entry (`UnexplainedExport`: `Err` for new exports under `ratchet` or `strict: true`, `0` noise for frozen baseline; vanished baseline items emit `WaiverObsolete`).
 
-### Law 4 — Belnap 2-Bit Polarity & Human Ownership Challenge
+### Law 4 — Belnap 2-Bit Polarity & Human Contract Sign-Off
 For every behavioral rule $r$ in managed component $c$, let $T(r) = \{t \mid \text{TestedBy}(r, t)\}$:
 - **`Unrun` check:** If $T(r) \neq \emptyset$ and $\exists t \in T(r)$ absent from fresh `proofs.json` ⇒ **`LinkedTestUnrun`** (`Warn` / `Err` under `--gate`; never `Proven`).
 - **Positive bit `t`:** $t(r) = 1 \iff T(r) \neq \emptyset \;\land\; \forall t \in T(r).\; \text{i\_test\_outcome}(t) = \text{Pass}$.
 - **Negative bit `f`:** $f(r) = 1 \iff (\exists t \in T(r).\; \text{i\_test\_outcome}(t) = \text{Fail}) \;\lor\; \text{has\_active\_refuted\_answer}(r)$.
 - **Belnap Resolution:** `(1, 1)` ⇒ **`RuleConflict` (`Err`)** · `(0, 1)` ⇒ **`RuleRefuted` (`Err`)** · `(1, 0)` ⇒ **`Proven`** · `(0, 0)` ⇒ **`Open`** *(visible in `check` & `brief`; known limitation: does not detect sham happy-path tests)*.
-- **Human Ownership Gate:** Active challenges require a non-`STAMPED`, TTY-origin human answer in `answers/*.jsonl` (`ChallengeOpen`). Non-rethrowing `catch` is `Info` (in every mode, `--gate` included) unless inside a symbol bound to an active `Rule`, directly by `ImplementsRule` or by `Implements` of a Tag defined or referenced in the facet that holds that active `Rule` (the agent-written `Rule.tag` field is ignored). A component-level fact drop is the challenge `erosion:<Comp>`: `Warn` locally, `Err` under `--gate`, clearing only via a non-`STAMPED`, TTY-origin `DEFENDED`/`ACCEPTED-RISK` answer keyed to the component's current sorted relational+rule fact-set `code_fp` (any further change to that set reopens it). `STAMPED` means under 40 characters (which `sigil answer` also rejects at write time for erosion) or citing none of the dropped rule IDs, tags, and target and component names. A component deleted from the design is not checked for erosion.
+- **Human Contract Sign-Off Gate:** `answers/*.jsonl` is strictly for human contract overrides: (1) signing off a component-level weakening vs `--base` (`erosion:<Comp>`: `Warn` locally, `Err` under `--gate`, clearing only via a non-`STAMPED`, TTY-origin `DEFENDED`/`ACCEPTED-RISK` answer keyed to a `code_fp` over the component's current sorted relational+rule facts, its config entry and its `Waives`, where `STAMPED` means under 40 chars or citing none of the affected identifiers: a dropped rule ID, tag or target, a widened target or allowed component, a weakened config key, or a waived symbol), and (2) filing a human `REFUTED` tombstone on a rule whose passing test is wrong. The weakening set of a component is the union of facts dropped, `Allows`/`OnlyImporter`/`Kernel` widened, config loosened (`strict`, `exports`, `exclude`, `scope`, `entry`, component removed) and a new `Waives`. Two weakenings are unwaivable under `--gate` and clear only when `--base` moves past them: growth of an existing component's `ratchet.lock` entry and a narrowed global `files.exclude`/`files.include`. *(`catch_swallow` / `ChallengeOpen` were removed in Phase 3A; no AST quiz on routine code remains.)*
 - **Visible Counts:** every rule, including one with no bound test (`Open`), is counted; `check` and `check --design-only` print `rules: N proven / N open / N unrun / N refuted / N conflict` (and `--json` adds `rule_counts`), and `brief` repeats the counts in its verification summary.
 
 ### Law 5 — Prose-to-IR Coherence, Anti-Hollowing & Fabrication Gate
 1. Every compiled facet in `{state, logic, constraints, cases, interface}` must match its content-addressed `sha` in `.sigil/ir/<Comp>.jsonl` (`IrStale`, `Err`); malformed/bare `facts:[]` rows, and schema-corrupt rows in any of `ir`, `bindings` and `answers`, emit `MalformedStateRow` (`Err`); a parsed row whose `sha` mismatches its facet stays `IrStale`. **Formatter Invariance:** `sha` is invariant under `sigil fmt` (rewrapping prose or healing multi-line tags via `crates/sigil-core` preserves `FacetKey` and emits 0 `IrStale`).
-2. Zero-fact facets require a closed `unformalized` code (`background_prose | illustrative_case | non_import_ops`); `constraints` naming another declared component cannot be `unformalized`; same-key downgrades (key unchanged, facts non-empty to empty: `Err` in every mode, unwaivable) OR component fact-count drops vs `--base`, reworded or deleted (`Warn` locally; `Err` under `--gate` unless cleared by a TTY `erosion:<Comp>` answer) emit **`FactsHollowed`**. A component that already has an `IrStale`, `MalformedStateRow` or same-key finding raises no erosion finding on top.
+2. Zero-fact facets require a closed `unformalized` code (`background_prose | illustrative_case | non_import_ops`); `constraints` naming another declared component cannot be `unformalized`; same-key downgrades (key unchanged, facts non-empty to empty: `Err` in every mode, unwaivable) OR a component weakening vs `--base` (facts dropped, reworded or deleted; `Allows`/`OnlyImporter`/`Kernel` widened; config loosened; a new `Waives`: `Warn` locally; `Err` under `--gate` unless cleared by a TTY `erosion:<Comp>` answer), a grown `ratchet.lock` entry or a narrowed global file selection (the last two cleared by no answer) emit **`FactsHollowed`**. All three read one base snapshot, whether `--base` is a directory or a git ref. A component that already has an `IrStale`, `MalformedStateRow` or same-key finding raises no erosion finding on top.
 3. **Fabrication Gate:** Any `Target::Pkg(p)` or `Target::Path(p)` in `ir/` whose literal string `p` does not appear verbatim in that facet's own evidence (canonical prose, fenced payload body, file `@import` lines; never a sibling facet) emits **`FabricatedTarget`** (`Err`). The match is whole-token and case-sensitive, trims leading and trailing `*` from a candidate token (so `*drizzle-orm*` matches), and for `Path` ignores a leading `./` and a trailing `/`, `/*` or `/**` on both sides.
 
 ---
 
-## 7. Complete Diagnostic-to-Law Traceability Matrix (18 Core Diagnostics)
+## 7. Complete Diagnostic-to-Law Traceability Matrix
 
-*The gate is 21 diagnostics, each proven by a triggering test: the 18 core diagnostics below plus the operational `ConfigAmbiguousScope`, `PackStale` and `AmbiguousTestMatch`. `MergeDriverMissing` is the only code outside the gate.*
+*The complete v0.1 gate is **20 diagnostics** (17 core + 3 operational: `ConfigAmbiguousScope`, `PackStale`, `AmbiguousTestMatch`); Phase 3A removed `catch_swallow`/`ChallengeOpen`, and `MergeDriverMissing` is deferred post-v0.1.*
 
 | Diagnostic | Default / `--strict` or `--gate` | Violated Law / Trigger | Greenfield? |
 |---|---|---|---|
@@ -146,7 +146,7 @@ For every behavioral rule $r$ in managed component $c$, let $T(r) = \{t \mid \te
 | `DanglingRef` | Err / Err | Law 2.5 (Referential Integrity) | Yes |
 | `IrStale` | Err / Err | Law 5.1 (Prose-to-IR Coherence) | Yes |
 | `MalformedStateRow` | Err / Err | Law 5.1 (Untrusted JSONL Validation) | Yes |
-| `FactsHollowed` | Warn / Err (`--gate`) | Law 5.2 (Key + Fact-Count Anti-Hollowing) | Yes |
+| `FactsHollowed` | Warn / Err (`--gate`) | Law 5.2 (Key Anti-Hollowing; component weakening vs `--base`, `ratchet.lock` growth, narrowed global files) | Yes |
 | `FabricatedTarget` | Err / Err | Law 5.3 (Literal Prose/Import Target Gate) | Yes |
 | `AnchorLost` | Err / Err | Law 3.2 (Fail-Closed Anchor & Probe) | Yes |
 | `BrokenBinding` | Err / Err | Law 3.1 (Forward Binding Soundness) | No |
@@ -155,5 +155,4 @@ For every behavioral rule $r$ in managed component $c$, let $T(r) = \{t \mid \te
 | `WaiverObsolete` | Warn / Warn | Law 3.3 (One-Way Ratchet Shrinkage) | No |
 | `RuleConflict` / `RuleRefuted` | Err / Err | Law 4 (Belnap Polarity) | No |
 | `LinkedTestUnrun` | Warn / Err (`--gate`) | Law 4 (All-Linked-Tests Fresh) | No |
-| `ChallengeOpen` | Surface / Err (`--gate` seeds) | Law 4 (Human Ownership Gate; rule-bound `catch` seeds only) | No |
-| `ConfigAmbiguousScope` / `PackStale` / `MergeDriverMissing` / `AmbiguousTestMatch` | Operational | Scope tie, TOCTOU, Git driver (not gated), runner ambiguity (gated) | Varies |
+| `ConfigAmbiguousScope` / `PackStale` / `AmbiguousTestMatch` | Operational | Scope tie, TOCTOU, runner ambiguity (all 3 gated; `MergeDriverMissing` deferred post-v0.1) | Varies |
