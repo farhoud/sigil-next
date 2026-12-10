@@ -163,3 +163,38 @@ fn a_base_with_no_config_or_lock_flags_nothing() {
     let c = ws.check(&["--design-only", "--gate", "--base", base.to_str().unwrap()]);
     assert!(c.of("FactsHollowed").is_empty(), "{:?}", c.all());
 }
+
+#[test]
+fn spec_size_counts_every_facet_and_is_equal_for_a_directory_a_git_commit_and_the_live_tree() {
+    let root = tmp("size");
+    populate(&root);
+    let with_decisions =
+        DESIGN.replacen("  constraints {", "  decisions {\n    Rooms chose rows over events, because rows are simpler.\n  }\n  constraints {", 1);
+    std::fs::write(root.join("rooms.sigil"), &with_decisions).unwrap();
+    std::fs::write(root.join("notes.txt"), "not a design file\n").unwrap();
+    commit_dir(&root, "base");
+    let live = sigil::base::live_spec_size(&sigil::kernel::World::load(&root).unwrap());
+    assert_eq!(live, (4, with_decisions.lines().count()), "goal and decisions facets count: Rooms goal+decisions+constraints, Booking goal");
+    let d = Base::open(&root, root.to_str().unwrap(), &design()).unwrap().spec_size().unwrap();
+    let g = Base::open(&root, "HEAD", &design()).unwrap().spec_size().unwrap();
+    assert_eq!((d, g), (Some(live), Some(live)));
+    // a base with no config has nothing to measure against
+    std::fs::remove_file(root.join(".sigil/config.json")).unwrap();
+    assert_eq!(Base::open(&root, root.to_str().unwrap(), &design()).unwrap().spec_size().unwrap(), None);
+}
+
+#[test]
+fn spec_size_through_git_is_root_relative_below_the_toplevel() {
+    let top = tmp("size-sub");
+    let root = top.join("pkg/app");
+    std::fs::create_dir_all(&root).unwrap();
+    populate(&root);
+    std::fs::write(top.join("top.sigil"), DESIGN.replace("Rooms", "Top").replace("Booking", "Other")).unwrap();
+    commit_dir(&top, "base");
+    let copy = tmp("size-sub-copy");
+    populate(&copy);
+    let d = Base::open(&root, copy.to_str().unwrap(), &design()).unwrap().spec_size().unwrap();
+    let g = Base::open(&root, "HEAD", &design()).unwrap().spec_size().unwrap();
+    assert_eq!(d, g, "the toplevel's own design file is not part of this root");
+    assert!(d.is_some());
+}

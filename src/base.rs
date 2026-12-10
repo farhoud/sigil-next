@@ -8,6 +8,7 @@
 //! line only adds a waive).
 use crate::config::Config;
 use crate::design::Design;
+use crate::kernel::World;
 use crate::store::{binding_shape, Binding, IrRow, RatchetEntry};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -131,5 +132,55 @@ impl Base {
                 }
             }
         }
+    }
+}
+
+/// The one `.sigil` spec-size counter: the facets of every contract (compiled or not, so `goal` and `decisions` count) and the
+/// summed lines of the source texts, over the design the texts parse to. The base and the working tree use this same function.
+pub fn spec_size(texts: &[(String, String)]) -> (usize, usize) {
+    let refs: Vec<(&str, &str)> = texts.iter().map(|(p, t)| (p.as_str(), t.as_str())).collect();
+    (Design::from_sources(&refs).facets().count(), texts.iter().map(|(_, t)| t.lines().count()).sum())
+}
+
+/// The spec size of the working tree: the files of the loaded design.
+pub fn live_spec_size(w: &World) -> (usize, usize) {
+    let texts: Vec<(String, String)> = w.design.docs.keys().filter_map(|p| Some((p.clone(), std::fs::read_to_string(w.root.join(p)).ok()?))).collect();
+    spec_size(&texts)
+}
+
+impl Base {
+    /// Every file of the base as a root-relative POSIX path.
+    fn files(&self) -> Result<Vec<String>, String> {
+        match &self.spec {
+            BaseSpec::Dir(d) => Ok(crate::config::walk(d)),
+            BaseSpec::Rev(id) => {
+                let o = git(&self.root, &["ls-tree", "-r", "--name-only", "-z", id]).map_err(|e| format!("--base {}: cannot run git: {e}", self.label))?;
+                if !o.status.success() {
+                    return Err(format!("--base {}: `git ls-tree` failed: {}", self.label, String::from_utf8_lossy(&o.stderr).trim()));
+                }
+                Ok(String::from_utf8_lossy(&o.stdout).split('\0').filter(|p| !p.is_empty()).map(String::from).collect())
+            }
+        }
+    }
+
+    /// The spec size of the base's design sources: the files its config includes. `None` when the base has no config (there is
+    /// then nothing to measure growth against). Runs only when `brief` asks for the growth line, so the gate pays nothing.
+    pub fn spec_size(&self) -> Result<Option<(usize, usize)>, String> {
+        let Some(c) = &self.config else { return Ok(None) };
+        let core = sigil_core::language::config::Config {
+            sigil_version: String::new(),
+            workspace_name: c.name.clone(),
+            members: vec![],
+            include: c.include.clone(),
+            exclude: c.exclude.clone(),
+            tools: Default::default(),
+        };
+        let mut texts = vec![];
+        for p in self.files()?.into_iter().filter(|p| sigil_core::language::config::matches_source_file(p, &core)) {
+            if let Some(t) = self.text(&p)? {
+                texts.push((p, t));
+            }
+        }
+        Ok(Some(spec_size(&texts)))
     }
 }

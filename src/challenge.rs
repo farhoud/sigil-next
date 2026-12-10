@@ -12,33 +12,15 @@ pub const MIN_ANSWER_CHARS: usize = 40;
 /// Prefix of `Answer::by` for a human at a real TTY; only such an answer clears an erosion challenge.
 pub const TTY_PREFIX: &str = "tty:";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ChallengeKind {
-    /// A component holds fewer relational and rule facts than in `--base` (id `erosion:<Comp>`).
-    Erosion,
-}
-
 #[derive(Clone, Debug)]
 pub struct Challenge {
     pub id: String,
     pub comp: String,
-    pub kind: ChallengeKind,
     pub code_fp: String,
     /// Identifiers an answer may cite (the anti-`STAMPED` check).
     pub idents: BTreeSet<String>,
     /// The kinds that fired, as `weaken::CompWeakening::describe` renders them.
     pub kinds: String,
-    /// `brief` lists a blocking challenge uncapped.
-    pub blocking: bool,
-    pub file: Option<String>,
-    pub line: usize,
-}
-
-impl Challenge {
-    /// Diagnostic location, `file:line` (or the id when the challenge has no code location).
-    pub fn at(&self) -> String {
-        self.file.as_ref().map(|f| format!("{f}:{}", self.line)).unwrap_or_else(|| self.id.clone())
-    }
 }
 
 /// The erosion challenge of every component with a non-empty weakening set, with the fingerprint of its current state.
@@ -48,13 +30,9 @@ pub fn from_weakening(w: &World, wk: &Weakening) -> Vec<Challenge> {
         .map(|(comp, c)| Challenge {
             id: format!("erosion:{comp}"),
             comp: comp.clone(),
-            kind: ChallengeKind::Erosion,
             code_fp: crate::weaken::code_fp_of(w, comp),
             idents: c.idents.clone(),
             kinds: c.describe(),
-            blocking: true,
-            file: None,
-            line: 0,
         })
         .collect()
 }

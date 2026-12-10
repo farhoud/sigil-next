@@ -14,32 +14,54 @@ pub struct BriefOpts {
     pub base: Option<String>,
 }
 
+/// The Red Box: one line, introduced by `!! SPEC EROSION`, listing each weakening kind with its count. The two pinned labels
+/// (`Rules/Forbids dropped`, `facets hollowed`) read the base rows; every other kind reads the one weakening result the gate
+/// uses, so a directory base and a git base give the same counts and the box agrees with `check --base`.
 fn red_box(w: &World, base: &Base, rep: &crate::kernel::Report) -> Option<String> {
     let old: Vec<(&String, &crate::store::IrRow)> = base.rows.iter().map(|((c, _), r)| (c, r)).collect();
     let cur_facts: Vec<&Fact> = w.ir.iter().flat_map(|(_, r)| r.facts.iter()).collect();
     let dropped =
         old.iter().flat_map(|(_, r)| r.facts.iter()).filter(|f| matches!(f, Fact::Forbids { .. } | Fact::Rule { .. }) && !cur_facts.contains(f)).count();
     let hollowed = old.iter().filter(|(c, r)| !r.facts.is_empty() && w.ir.iter().any(|(c2, r2)| c2 == *c && r2.key == r.key && r2.facts.is_empty())).count();
-    let old_facts: Vec<&Fact> = old.iter().flat_map(|(_, r)| r.facts.iter()).collect();
-    let widened = cur_facts.iter().filter(|f| matches!(f, Fact::Allows { .. }) && !old_facts.contains(f)).count()
-        + cur_facts.iter().filter(|f| matches!(f, Fact::OnlyImporter { of, allowed, .. } if old_facts.iter().any(|o| matches!(o, Fact::OnlyImporter { of: of2, allowed: a2, .. } if of2 == of && allowed.iter().any(|x| !a2.contains(x)))))).count();
-    let old_waives = base.bindings.iter().filter(|x| matches!(x, Binding::Waives { .. })).count();
-    let waives = w.bindings.iter().filter(|x| matches!(x, Binding::Waives { .. })).count().saturating_sub(old_waives);
-    let rat = |m: &BTreeMap<String, crate::store::RatchetEntry>| m.values().map(|e| e.exports.len() + e.imports.len()).sum::<usize>();
-    let growth = rat(&w.ratchet).saturating_sub(rat(&base.ratchet));
+    let wk = &rep.weakening;
+    let per = || wk.comps.values();
+    // Facts lost in a component whose count fell, other than the rules and forbids the pinned label already counts.
+    let other = per()
+        .filter_map(|c| c.dropped.as_ref())
+        .filter(|d| d.cur < d.old)
+        .flat_map(|d| d.lost.iter())
+        .filter(|f| !matches!(f, Fact::Forbids { .. } | Fact::Rule { .. }))
+        .count();
+    let cfg = |key: &str| per().flat_map(|c| c.config.iter()).filter(|x| x.key == key).count();
     let stamp = w.answers.iter().filter(|a| rep.challenges.iter().find(|c| c.id == a.challenge).is_some_and(|c| stamped(&a.answer, &c.idents))).count();
-    let unrun = rep.status_count("Unrun");
     let items = [
         ("Rules/Forbids dropped", dropped),
+        ("other facts dropped", other),
         ("facets hollowed", hollowed),
-        ("Allows/OnlyImporter widened", widened),
-        ("new Waives", waives),
-        ("ratchet.lock growth", growth),
+        ("Allows/OnlyImporter/Kernel widened", per().map(|c| c.widened.len()).sum()),
+        ("config strict downgraded", cfg("strict")),
+        ("config exports narrowed", cfg("exports")),
+        ("config exclude added", cfg("exclude")),
+        ("config scope removed", cfg("scope")),
+        ("config entry removed", cfg("entry")),
+        ("config component removed", cfg("removed")),
+        ("new Waives", per().map(|c| c.waives.len()).sum()),
+        ("ratchet.lock growth", wk.ratchet.values().map(|g| g.count()).sum()),
+        ("global files narrowed", wk.files.as_ref().map_or(0, |f| f.exclude_added.len() + f.include_lost.len())),
         ("STAMPED answers", stamp),
-        ("linked tests unrun", unrun),
+        ("linked tests unrun", rep.status_count("Unrun")),
     ];
     let hot: Vec<String> = items.iter().filter(|x| x.1 > 0).map(|x| format!("{} {}", x.0, x.1)).collect();
     (!hot.is_empty()).then(|| format!("!! SPEC EROSION: {}\n", hot.join(" · ")))
+}
+
+/// The information-only `.sigil` growth line (positive parts only); never starts with `!!` and no check reads it.
+fn growth_line(w: &World, base: &Base) -> Result<Option<String>, String> {
+    let Some((bf, bl)) = base.spec_size()? else { return Ok(None) };
+    let (f, l) = crate::base::live_spec_size(w);
+    let parts: Vec<String> =
+        [(f.saturating_sub(bf), "facets"), (l.saturating_sub(bl), "lines")].iter().filter(|p| p.0 > 0).map(|p| format!("+{} {}", p.0, p.1)).collect();
+    Ok((!parts.is_empty()).then(|| format!("~ spec growth (information only, never gated): {} vs base\n", parts.join(", "))))
 }
 
 pub fn brief(w: &World, o: &BriefOpts) -> Result<String, String> {
@@ -49,6 +71,9 @@ pub fn brief(w: &World, o: &BriefOpts) -> Result<String, String> {
     if let Some(b) = &base {
         if let Some(rb) = red_box(w, b, &rep) {
             s += &rb; // Line 1 when non-zero
+        }
+        if let Some(g) = growth_line(w, b)? {
+            s += &g;
         }
     }
     let sel: Vec<String> = if !o.files.is_empty() {
@@ -84,25 +109,22 @@ pub fn brief(w: &World, o: &BriefOpts) -> Result<String, String> {
     for (n, f) in hot.iter().take(5) {
         s += &format!("- {f}: {n} dependent file(s), {} def(s)\n", w.code[*f].defs.len());
     }
-    // Blocking challenges (rule-bound seeds, erosion) that no non-STAMPED answer has cleared come first and are never
-    // capped; everything else (answered, non-rule-bound) shares the three-line cap. A selected erosion is one of a
-    // selected component: `--component`, a component owning a `--files` file, or any when neither is given.
-    let in_sel = |c: &Challenge| {
+    // Sign-off items: every erosion that no non-STAMPED answer has cleared comes first and is never capped, then the
+    // `AnchorLost` and `ObligationUnbindable` findings of the selected components; answered items share a three-line cap.
+    // A selected component is `--component`, a component owning a `--files` file, or any when neither is given; a diff
+    // selection (`--git-diff`) does not narrow it.
+    let in_sel = |comp: &str| {
         if !o.files.is_empty() {
-            sel.iter().any(|f| w.file_comp.get(f) == Some(&c.comp))
+            o.files.iter().any(|f| w.file_comp.get(f).is_some_and(|c| c == comp))
         } else {
-            o.comp.as_ref().is_none_or(|x| *x == c.comp)
+            o.comp.as_ref().is_none_or(|x| x == comp)
         }
     };
-    let (blocking, rest): (Vec<&Challenge>, Vec<&Challenge>) =
-        rep.challenges.iter().filter(|c| in_sel(c)).partition(|c| c.blocking && !challenge::cleared(w, c, true));
+    let (open, answered): (Vec<&Challenge>, Vec<&Challenge>) = rep.challenges.iter().filter(|c| in_sel(&c.comp)).partition(|c| !challenge::cleared(w, c, true));
     let line = |c: &Challenge, tag: &str| {
         let a = w.answers.iter().find(|a| a.challenge == c.id && a.code_fp == c.code_fp);
         match a {
-            None => {
-                let dropped = c.idents.iter().cloned().collect::<Vec<_>>().join(", ");
-                format!("- OPEN {} ({}): facts dropped since base [{dropped}]. Why is dropping them safe? `sigil answer`{tag}", c.id, c.comp)
-            }
+            None => format!("- OPEN {} ({}): {}. Why is it safe? `sigil answer`{tag}", c.id, c.comp, c.kinds),
             Some(a) if stamped(&a.answer, &c.idents) => format!("- STAMPED {} answered {} by {}{tag}", c.id, a.kind, a.by),
             Some(a) => format!("- {} {} by {}{tag}", a.kind, c.id, a.by),
         }
@@ -111,10 +133,18 @@ pub fn brief(w: &World, o: &BriefOpts) -> Result<String, String> {
         v.sort_by_key(|c| !c.starts_with("- OPEN"));
         v
     };
-    let ch = open_first(blocking.iter().map(|c| line(c, " [blocking]")).collect());
-    let others = open_first(rest.iter().map(|c| line(c, "")).collect());
-    s += &format!("## Ownership challenges ({} blocking, shown in full; others <=3)\n", ch.len());
-    let shown: Vec<String> = ch.into_iter().chain(others.into_iter().take(3)).collect();
+    let mut full = open_first(open.iter().map(|c| line(c, " [blocking]")).collect());
+    full.extend(
+        rep.diags
+            .iter()
+            .filter(|d| {
+                matches!(d.code.as_str(), "AnchorLost" | "ObligationUnbindable") && w.design.comps().any(|c| in_sel(&c.name) && d.in_component(&c.name))
+            })
+            .map(|d| format!("- {} {}: {}", d.code, d.at, d.msg)),
+    );
+    let others = open_first(answered.iter().map(|c| line(c, "")).collect());
+    s += &format!("## Contract sign-off items ({} open, shown in full)\n", full.len());
+    let shown: Vec<String> = full.into_iter().chain(others.into_iter().take(3)).collect();
     s += &shown.join("\n");
     s += if shown.is_empty() { "none\n" } else { "\n" };
     // Tag-linked decisions: only `decisions` facets sharing a Tag with the touched facets/symbols.
@@ -155,6 +185,8 @@ pub fn brief(w: &World, o: &BriefOpts) -> Result<String, String> {
         w.design.compiled_facets().count(),
         w.ir.iter().filter(|(_, r)| r.unformalized.is_some()).count(),
     );
+    let (facets, lines) = crate::base::live_spec_size(w);
+    s += &format!("spec: {facets} facets, {lines} lines across {} components\n", w.design.comps().count());
     Ok(s)
 }
 

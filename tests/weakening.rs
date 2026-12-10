@@ -3,81 +3,6 @@
 mod common;
 use common::*;
 use serde_json::{json, Value};
-use std::path::PathBuf;
-
-fn design() -> String {
-    let comp = |name: &str| {
-        let l = name.to_lowercase();
-        format!("component {name} {{\n  goal {{\n    {name} keeps its own state.\n  }}\n  constraints {{\n    {name} keeps one *{l} rule*.\n  }}\n}}\n")
-    };
-    ["Rooms", "Booking", "Calendar"].map(comp).join("\n")
-}
-
-fn golden(comp: &str, contract: &str, _prose: &str) -> Option<Value> {
-    (contract == "constraints").then(|| json!([{"Rule": {"id": format!("r_{}", comp.to_lowercase()), "tag": "x", "summary": "x"}}]))
-}
-
-const COMPS: fn() -> Value = || {
-    json!({
-        "Rooms": {"scope": ["src/rooms/**"], "strict": true},
-        "Booking": {"scope": ["src/booking/**"]},
-        "Calendar": {"scope": ["src/calendar/**"]},
-    })
-};
-
-/// Three compiled components with a component config; each caller gets its own copy.
-fn base(tag: &str) -> Ws {
-    static TEMPLATE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-    let t = TEMPLATE.get_or_init(|| {
-        let ws = empty_ws("weaken-template", "weaken");
-        ws.write("app.sigil", &design());
-        ws.write("src/rooms/impl.ts", "export function markRoomArchived(id: string) { return id; }\nexport function otherThing() { return 1; }\n");
-        ws.write("src/booking/b.ts", "export function book() { return 1; }\n");
-        ws.write("src/calendar/c.ts", "export function slot() { return 1; }\n");
-        ws.config_components(COMPS());
-        let st = ws.compile(&golden, &|_, _, _| None);
-        assert_eq!(st.fallbacks, 0, "{st:?}");
-        ws.root
-    });
-    let root = std::env::temp_dir().join(format!("sigil-spike-{}-weaken-{tag}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    copy_dir(t, &root);
-    Ws { root }
-}
-
-fn tamper_row(ws: &Ws, comp: &str, f: &dyn Fn(&mut Value)) {
-    let p = ws.root.join(format!(".sigil/ir/{comp}.jsonl"));
-    let rows: Vec<String> = std::fs::read_to_string(&p)
-        .unwrap()
-        .lines()
-        .map(|l| {
-            let mut v: Value = serde_json::from_str(l).unwrap();
-            if l.contains(&format!("r_{}", comp.to_lowercase())) {
-                f(&mut v);
-            }
-            v.to_string()
-        })
-        .collect();
-    std::fs::write(&p, rows.join("\n") + "\n").unwrap();
-}
-
-fn rule(c: &str) -> Value {
-    json!({"Rule": {"id": format!("r_{}", c.to_lowercase()), "tag": "x", "summary": "x"}})
-}
-fn allows(s: &str, t: &str) -> Value {
-    json!({"Allows": {"subject": s, "target": {"Comp": t}, "declared_in": s}})
-}
-fn set_facts(ws: &Ws, comp: &str, facts: Vec<Value>) {
-    tamper_row(ws, comp, &|v| v["facts"] = json!(facts));
-}
-fn set_config(ws: &Ws, f: &dyn Fn(&mut Value)) {
-    let mut v: Value = serde_json::from_str(&ws.read(".sigil/config.json")).unwrap();
-    f(&mut v);
-    ws.write(".sigil/config.json", &serde_json::to_string_pretty(&v).unwrap());
-}
-fn comp_cfg(ws: &Ws, comp: &str, f: &dyn Fn(&mut Value)) {
-    set_config(ws, &|v| f(&mut v["tools"]["sigil"]["components"][comp]));
-}
 
 /// `(severity, at, message)` of every `FactsHollowed` from `check --design-only --base`.
 type Fh = Vec<(String, String, String)>;
@@ -95,7 +20,7 @@ fn fh(ws: &Ws, base: &str, gate: bool) -> (Fh, i32) {
 /// Build the base state with `before`, snapshot it as a directory and as a git commit, then apply `after` to the working
 /// tree and run `check` against both bases.
 fn both(tag: &str, before: &dyn Fn(&Ws), after: &dyn Fn(&Ws), check: &dyn Fn(&Ws, &str, &str)) {
-    let ws = base(tag);
+    let ws = rooms_base(tag);
     before(&ws);
     let dir = std::env::temp_dir().join(format!("sigil-spike-{}-weaken-{tag}-dir", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -125,8 +50,8 @@ const CITES_NONE: &str = "this was reviewed carefully and the change is perfectl
 fn ae4_a_widened_allows_is_err_under_gate_and_an_answer_citing_the_target_clears_it() {
     both(
         "ae4",
-        &|ws| set_facts(ws, "Rooms", vec![rule("Rooms"), allows("Rooms", "Booking")]),
-        &|ws| set_facts(ws, "Rooms", vec![rule("Rooms"), allows("Rooms", "Booking"), allows("Rooms", "Calendar")]),
+        &|ws| rooms_set_facts(ws, "Rooms", vec![rooms_rule("Rooms"), rooms_allows("Rooms", "Booking")]),
+        &|ws| rooms_set_facts(ws, "Rooms", vec![rooms_rule("Rooms"), rooms_allows("Rooms", "Booking"), rooms_allows("Rooms", "Calendar")]),
         &|ws, b, kind| {
             let _ = std::fs::remove_file(ws.root.join(".sigil/answers/Rooms.jsonl"));
             let at = "Rooms:erosion";
@@ -143,7 +68,11 @@ fn ae4_a_widened_allows_is_err_under_gate_and_an_answer_citing_the_target_clears
             assert!(only_hollow(ws, b, true, at).is_empty(), "{kind}");
             // a further change to the component's facts reopens it
             let keep = ws.read(".sigil/ir/Rooms.jsonl");
-            set_facts(ws, "Rooms", vec![rule("Rooms"), allows("Rooms", "Booking"), allows("Rooms", "Calendar"), allows("Rooms", "Rooms")]);
+            rooms_set_facts(
+                ws,
+                "Rooms",
+                vec![rooms_rule("Rooms"), rooms_allows("Rooms", "Booking"), rooms_allows("Rooms", "Calendar"), rooms_allows("Rooms", "Rooms")],
+            );
             assert_eq!(only_hollow(ws, b, true, at).len(), 1, "{kind}: another Allows reopens the sign-off");
             ws.write(".sigil/ir/Rooms.jsonl", &keep);
             assert!(only_hollow(ws, b, true, at).is_empty(), "{kind}: undoing it brings the answer back");
@@ -157,8 +86,14 @@ fn ae5_a_new_kernel_or_a_wider_only_importer_fires_on_the_owner() {
     let kernel = json!({"Kernel": {"comp": "Calendar", "declared_in": "Rooms"}});
     both(
         "ae5",
-        &|ws| set_facts(ws, "Rooms", vec![rule("Rooms"), json!({"OnlyImporter": {"of": {"Comp": "Rooms"}, "allowed": ["Booking"], "declared_in": "Rooms"}})]),
-        &|ws| set_facts(ws, "Rooms", vec![rule("Rooms"), only(&["Booking", "Calendar"]), kernel.clone()]),
+        &|ws| {
+            rooms_set_facts(
+                ws,
+                "Rooms",
+                vec![rooms_rule("Rooms"), json!({"OnlyImporter": {"of": {"Comp": "Rooms"}, "allowed": ["Booking"], "declared_in": "Rooms"}})],
+            )
+        },
+        &|ws| rooms_set_facts(ws, "Rooms", vec![rooms_rule("Rooms"), only(&["Booking", "Calendar"]), kernel.clone()]),
         &|ws, b, kind| {
             let d = only_hollow(ws, b, true, "Rooms:erosion");
             assert_eq!(d.len(), 1, "{kind}: {d:?}");
@@ -207,7 +142,7 @@ fn ae6_each_config_loosening_fires_and_each_tightening_does_not() {
         ("unchanged", |_| {}, |_| {}, None),
     ];
     for (name, before, after, fires) in cases {
-        both(&format!("ae6-{name}"), &|ws| comp_cfg(ws, "Rooms", &before), &|ws| comp_cfg(ws, "Rooms", &after), &|ws, b, kind| {
+        both(&format!("ae6-{name}"), &|ws| rooms_comp_cfg(ws, "Rooms", &before), &|ws| rooms_comp_cfg(ws, "Rooms", &after), &|ws, b, kind| {
             let d = only_hollow(ws, b, true, "Rooms:erosion");
             match fires {
                 Some(key) => {
@@ -228,7 +163,7 @@ fn ae6_a_component_deleted_from_the_config_fires_and_a_new_one_or_a_removed_desi
         "ae6-removed",
         &|_| {},
         &|ws| {
-            set_config(ws, &|v| {
+            rooms_set_config(ws, &|v| {
                 v["tools"]["sigil"]["components"].as_object_mut().unwrap().remove("Rooms");
             })
         },
@@ -245,7 +180,7 @@ fn ae6_a_component_deleted_from_the_config_fires_and_a_new_one_or_a_removed_desi
     both(
         "ae6-new",
         &|ws| {
-            set_config(ws, &|v| {
+            rooms_set_config(ws, &|v| {
                 v["tools"]["sigil"]["components"].as_object_mut().unwrap().remove("Calendar");
             })
         },
@@ -257,7 +192,7 @@ fn ae6_a_component_deleted_from_the_config_fires_and_a_new_one_or_a_removed_desi
         "ae6-undesigned",
         &|_| {},
         &|ws| {
-            set_config(ws, &|v| {
+            rooms_set_config(ws, &|v| {
                 v["tools"]["sigil"]["components"].as_object_mut().unwrap().remove("Calendar");
             });
             let d = ws.read("app.sigil");
@@ -314,7 +249,7 @@ fn ae8_ratchet_lock_growth_is_unwaivable_and_clears_only_when_the_base_moves() {
         },
     );
     // moving the base to a commit that holds the change makes it green
-    let ws = base("ae8-move");
+    let ws = rooms_base("ae8-move");
     ws.write(".sigil/ratchet.lock", &lock(json!({"Rooms": {"scope": [], "exports": ["a"], "imports": []}})));
     ws.commit("one");
     ws.write(".sigil/ratchet.lock", &lock(json!({"Rooms": {"scope": [], "exports": ["a", "b"], "imports": []}})));
@@ -337,7 +272,7 @@ fn ae8_ratchet_lock_growth_is_unwaivable_and_clears_only_when_the_base_moves() {
 
 #[test]
 fn ae9_narrowed_global_file_selection_is_unwaivable() {
-    let global = |ws: &Ws, f: &dyn Fn(&mut Value)| set_config(ws, &|v| f(&mut v["files"]));
+    let global = |ws: &Ws, f: &dyn Fn(&mut Value)| rooms_set_config(ws, &|v| f(&mut v["files"]));
     for (name, before, after, fires) in [
         (
             "exclude-added",
@@ -369,8 +304,8 @@ fn ae9_narrowed_global_file_selection_is_unwaivable() {
 fn an_erosion_answer_recorded_before_3a_no_longer_clears_the_gate() {
     both(
         "ktd9",
-        &|ws| set_facts(ws, "Rooms", vec![rule("Rooms"), allows("Rooms", "Booking")]),
-        &|ws| set_facts(ws, "Rooms", vec![rule("Rooms"), allows("Rooms", "Booking"), allows("Rooms", "Calendar")]),
+        &|ws| rooms_set_facts(ws, "Rooms", vec![rooms_rule("Rooms"), rooms_allows("Rooms", "Booking")]),
+        &|ws| rooms_set_facts(ws, "Rooms", vec![rooms_rule("Rooms"), rooms_allows("Rooms", "Booking"), rooms_allows("Rooms", "Calendar")]),
         &|ws, b, kind| {
             // the pre-3A fingerprint: the hash of the sorted fact keys alone
             let w = sigil::kernel::World::load(&ws.root).unwrap();
@@ -388,13 +323,13 @@ fn an_erosion_answer_recorded_before_3a_no_longer_clears_the_gate() {
 
 #[test]
 fn answer_stores_the_same_fingerprint_and_stamped_result_for_a_git_and_a_directory_base() {
-    let ws = base("same-answer");
-    set_facts(&ws, "Rooms", vec![rule("Rooms"), allows("Rooms", "Booking")]);
+    let ws = rooms_base("same-answer");
+    rooms_set_facts(&ws, "Rooms", vec![rooms_rule("Rooms"), rooms_allows("Rooms", "Booking")]);
     let dir = std::env::temp_dir().join(format!("sigil-spike-{}-weaken-same-answer-dir", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     copy_dir(&ws.root, &dir);
     ws.commit("base");
-    set_facts(&ws, "Rooms", vec![rule("Rooms"), allows("Rooms", "Booking"), allows("Rooms", "Calendar")]);
+    rooms_set_facts(&ws, "Rooms", vec![rooms_rule("Rooms"), rooms_allows("Rooms", "Booking"), rooms_allows("Rooms", "Calendar")]);
     let read = |ws: &Ws| ws.read(".sigil/answers/Rooms.jsonl");
     let mut seen = vec![];
     for b in [dir.to_str().unwrap(), "HEAD"] {
@@ -412,8 +347,8 @@ fn a_fact_drop_with_a_swapped_in_depends_fires_through_the_gate_and_a_plain_swap
     let forbids = json!({"Forbids": {"subject": "Rooms", "target": {"Comp": "Calendar"}, "declared_in": "Rooms"}});
     both(
         "swap",
-        &|ws| set_facts(ws, "Rooms", vec![rule("Rooms"), forbids.clone(), dep("Booking")]),
-        &|ws| set_facts(ws, "Rooms", vec![rule("Rooms"), dep("Booking"), dep("Calendar")]),
+        &|ws| rooms_set_facts(ws, "Rooms", vec![rooms_rule("Rooms"), forbids.clone(), dep("Booking")]),
+        &|ws| rooms_set_facts(ws, "Rooms", vec![rooms_rule("Rooms"), dep("Booking"), dep("Calendar")]),
         &|ws, b, kind| {
             let d = only_hollow(ws, b, true, "Rooms:erosion");
             assert_eq!(d.len(), 1, "{kind}: a Forbids swapped for a Depends keeps the count but loses the rule: {d:?}");
@@ -422,8 +357,8 @@ fn a_fact_drop_with_a_swapped_in_depends_fires_through_the_gate_and_a_plain_swap
     );
     both(
         "swap-quiet",
-        &|ws| set_facts(ws, "Rooms", vec![rule("Rooms"), dep("Booking")]),
-        &|ws| set_facts(ws, "Rooms", vec![rule("Rooms"), dep("Calendar")]),
+        &|ws| rooms_set_facts(ws, "Rooms", vec![rooms_rule("Rooms"), dep("Booking")]),
+        &|ws| rooms_set_facts(ws, "Rooms", vec![rooms_rule("Rooms"), dep("Calendar")]),
         &|ws, b, kind| assert!(only_hollow(ws, b, true, "Rooms:erosion").is_empty(), "{kind}"),
     );
 }

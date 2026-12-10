@@ -586,3 +586,78 @@ impl Ws {
         commit_dir(&self.root, msg)
     }
 }
+
+// ---- the Rooms/Booking/Calendar workspace shared by the 3A weakening and review tests ----
+fn rooms_design() -> String {
+    let comp = |name: &str| {
+        let l = name.to_lowercase();
+        format!("component {name} {{\n  goal {{\n    {name} keeps its own state.\n  }}\n  constraints {{\n    {name} keeps one *{l} rule*.\n  }}\n}}\n")
+    };
+    ["Rooms", "Booking", "Calendar"].map(comp).join("\n")
+}
+
+pub fn rooms_golden(comp: &str, contract: &str, _prose: &str) -> Option<Value> {
+    (contract == "constraints").then(|| json!([{"Rule": {"id": format!("r_{}", comp.to_lowercase()), "tag": "x", "summary": "x"}}]))
+}
+
+pub const ROOMS_COMPS: fn() -> Value = || {
+    json!({
+        "Rooms": {"scope": ["src/rooms/**"], "strict": true},
+        "Booking": {"scope": ["src/booking/**"]},
+        "Calendar": {"scope": ["src/calendar/**"]},
+    })
+};
+
+/// Three compiled components with a component config; each caller gets its own copy.
+pub fn rooms_base(tag: &str) -> Ws {
+    static TEMPLATE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    let t = TEMPLATE.get_or_init(|| {
+        let ws = empty_ws("weaken-template", "weaken");
+        ws.write("app.sigil", &rooms_design());
+        ws.write("src/rooms/impl.ts", "export function markRoomArchived(id: string) { return id; }\nexport function otherThing() { return 1; }\n");
+        ws.write("src/booking/b.ts", "export function book() { return 1; }\n");
+        ws.write("src/calendar/c.ts", "export function slot() { return 1; }\n");
+        ws.config_components(ROOMS_COMPS());
+        let st = ws.compile(&rooms_golden, &|_, _, _| None);
+        assert_eq!(st.fallbacks, 0, "{st:?}");
+        ws.root
+    });
+    let root = std::env::temp_dir().join(format!("sigil-spike-{}-weaken-{tag}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    copy_dir(t, &root);
+    Ws { root }
+}
+
+pub fn rooms_tamper(ws: &Ws, comp: &str, f: &dyn Fn(&mut Value)) {
+    let p = ws.root.join(format!(".sigil/ir/{comp}.jsonl"));
+    let rows: Vec<String> = std::fs::read_to_string(&p)
+        .unwrap()
+        .lines()
+        .map(|l| {
+            let mut v: Value = serde_json::from_str(l).unwrap();
+            if l.contains(&format!("r_{}", comp.to_lowercase())) {
+                f(&mut v);
+            }
+            v.to_string()
+        })
+        .collect();
+    std::fs::write(&p, rows.join("\n") + "\n").unwrap();
+}
+
+pub fn rooms_rule(c: &str) -> Value {
+    json!({"Rule": {"id": format!("r_{}", c.to_lowercase()), "tag": "x", "summary": "x"}})
+}
+pub fn rooms_allows(s: &str, t: &str) -> Value {
+    json!({"Allows": {"subject": s, "target": {"Comp": t}, "declared_in": s}})
+}
+pub fn rooms_set_facts(ws: &Ws, comp: &str, facts: Vec<Value>) {
+    rooms_tamper(ws, comp, &|v| v["facts"] = json!(facts));
+}
+pub fn rooms_set_config(ws: &Ws, f: &dyn Fn(&mut Value)) {
+    let mut v: Value = serde_json::from_str(&ws.read(".sigil/config.json")).unwrap();
+    f(&mut v);
+    ws.write(".sigil/config.json", &serde_json::to_string_pretty(&v).unwrap());
+}
+pub fn rooms_comp_cfg(ws: &Ws, comp: &str, f: &dyn Fn(&mut Value)) {
+    rooms_set_config(ws, &|v| f(&mut v["tools"]["sigil"]["components"][comp]));
+}

@@ -654,9 +654,9 @@ fn a_lone_same_key_downgrade_is_one_err_in_every_mode_and_no_answer_clears_it() 
 
 // ---- U8: `brief` blocking list and visible rule counts (KTD13, KTD14) ----
 
-/// The lines of brief's `## Ownership challenges` section.
+/// The lines of brief's `## Contract sign-off items` section.
 fn challenge_lines(brief: &str) -> Vec<String> {
-    let sec = brief.split("## Ownership challenges").nth(1).unwrap_or_else(|| panic!("no challenges section: {brief}"));
+    let sec = brief.split("## Contract sign-off items").nth(1).unwrap_or_else(|| panic!("no challenges section: {brief}"));
     sec.lines().skip(1).take_while(|l| !l.starts_with("## ")).filter(|l| !l.is_empty() && *l != "none").map(String::from).collect()
 }
 
