@@ -92,15 +92,10 @@ fn main() {
                 Err(e) => die(&e),
             }
         }
-        "init" => {
-            if a.flag("--from-map") {
-                die("--from-map is not available yet");
-            }
-            match init::scaffold(&root, &[], LOCK_WAIT) {
-                Ok(name) => println!("initialized .sigil/ for workspace `{name}`: wrote .sigil/config.json (no components yet) and .sigil/cache/.gitignore"),
-                Err(e) => die(&e),
-            }
-        }
+        "init" => match init::init(&root, a.flag("--from-map"), LOCK_WAIT, &opts) {
+            Ok(text) => print!("{text}"),
+            Err(e) => die(&e),
+        },
         "waive" => {
             let p = a.pos();
             let (Some(c), Some(sym), Some(g)) = (p.first(), p.get(1), a.val("--group")) else {

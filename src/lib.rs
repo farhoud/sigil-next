@@ -4,6 +4,7 @@ pub mod blast;
 pub mod brief;
 pub mod challenge;
 pub mod config;
+pub mod derive;
 pub mod design;
 pub mod evidence;
 pub mod extract;

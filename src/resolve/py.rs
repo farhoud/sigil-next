@@ -27,6 +27,22 @@ enum Loc {
 /// Re-export chains followed while deciding whether `from pkg import name` names a submodule.
 const REEXPORT_DEPTH: usize = 4;
 
+/// The import source roots every `pyproject.toml` declares, joined to its directory, with the project's `src/` standing in when it
+/// declares none and holds files, for `init --from-map` (3B KTD8). Sorted; a root that is the repository root is not returned.
+pub fn declared_source_roots(root: &Path, files: &[String]) -> Vec<String> {
+    let mut out = BTreeSet::new();
+    for f in files.iter().filter(|f| f.rsplit('/').next() == Some("pyproject.toml")) {
+        let Some(rel) = std::fs::read_to_string(root.join(f)).ok().and_then(|t| pyproject::source_roots(&t)) else { continue };
+        let dir = dir_of(f);
+        let mut roots: Vec<String> = rel.iter().filter_map(|r| join(dir, r)).collect();
+        if rel.is_empty() {
+            roots.extend(join(dir, "src").filter(|s| files.iter().any(|f| f.strip_prefix(s.as_str()).is_some_and(|r| r.starts_with('/')))));
+        }
+        out.extend(roots.into_iter().filter(|r| !r.is_empty()));
+    }
+    out.into_iter().collect()
+}
+
 pub struct PyResolver {
     /// Every extracted Python file with what `from M import n` can find in it.
     infos: BTreeMap<String, ModInfo>,

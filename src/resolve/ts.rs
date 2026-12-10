@@ -22,6 +22,8 @@ type PathEntries = Vec<(String, Vec<String>)>;
 #[derive(Clone, Debug, Default)]
 struct Effective {
     base_url: Option<String>,
+    /// `compilerOptions.rootDir`, joined to its declaring config's directory.
+    root_dir: Option<String>,
     /// `(declaring config's directory, entries in declaration order)`.
     paths: Option<(String, PathEntries)>,
 }
@@ -61,12 +63,16 @@ fn load_config(root: &Path, rel: &str, depth: usize, seen: &mut BTreeSet<String>
         let parent = [p.clone(), format!("{p}.json")].iter().find(|c| root.join(c).is_file()).and_then(|c| load_config(root, c, depth + 1, seen));
         if let Some(parent) = parent {
             eff.base_url = parent.base_url.or(eff.base_url);
+            eff.root_dir = parent.root_dir.or(eff.root_dir);
             eff.paths = parent.paths.or(eff.paths);
         }
     }
     let opts = v.get("compilerOptions");
     if let Some(b) = opts.and_then(|o| o.get("baseUrl")).and_then(|b| b.as_str()) {
         eff.base_url = join(dir, b).or(eff.base_url);
+    }
+    if let Some(r) = opts.and_then(|o| o.get("rootDir")).and_then(|b| b.as_str()) {
+        eff.root_dir = join(dir, r).or(eff.root_dir);
     }
     if let Some(m) = opts.and_then(|o| o.get("paths")).and_then(|p| p.as_object()) {
         let entries = m
@@ -76,6 +82,27 @@ fn load_config(root: &Path, rel: &str, depth: usize, seen: &mut BTreeSet<String>
         eff.paths = Some((dir.to_string(), entries));
     }
     Some(eff)
+}
+
+/// The TypeScript source roots the `tsconfig.json` files declare, for `init --from-map` (3B KTD8): the effective `rootDir` when one
+/// is set, else a `baseUrl` that is a proper subdirectory of the config's directory (a `baseUrl` of `.` is a resolution anchor, not
+/// a source root), else the config's `src/` when it holds files. Sorted; a root that is the repository root is not returned.
+pub fn source_roots(root: &Path, files: &[String]) -> Vec<String> {
+    let dirs: BTreeSet<&str> = files.iter().map(|f| dir_of(f)).collect();
+    let has_files_under = |d: &str| files.iter().any(|f| f.strip_prefix(d).is_some_and(|r| r.starts_with('/')));
+    let mut out = BTreeSet::new();
+    for f in files.iter().filter(|f| f.rsplit('/').next() == Some("tsconfig.json")) {
+        let Some(eff) = load_config(root, f, 0, &mut BTreeSet::new()) else { continue };
+        let dir = dir_of(f);
+        let proper = |b: &String| !b.is_empty() && (dir.is_empty() || b.strip_prefix(dir).is_some_and(|r| r.starts_with('/')));
+        let src = join(dir, "src").filter(|s| dirs.contains(s.as_str()) || has_files_under(s));
+        if let Some(r) = eff.root_dir.or(eff.base_url.filter(proper)).or(src) {
+            if !r.is_empty() {
+                out.insert(r);
+            }
+        }
+    }
+    out.into_iter().collect()
 }
 
 impl TsResolver {
