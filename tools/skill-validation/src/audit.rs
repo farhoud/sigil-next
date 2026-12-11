@@ -1,7 +1,6 @@
-//! Pure audit checks over a parsed stream-json tool-call log.
-
 use crate::log::ParsedLog;
 use serde_json::{Value, json};
+use std::borrow::Cow;
 
 const MAX_APPLY_ROUNDS: usize = 5;
 
@@ -104,10 +103,14 @@ fn extract_command_text(input: &Value) -> Option<&str> {
     input.get("CommandLine").or_else(|| input.get("command")).and_then(Value::as_str)
 }
 
+fn normalize_slashes(text: &str) -> Cow<'_, str> {
+    if text.contains('\\') { Cow::Owned(text.replace('\\', "/")) } else { Cow::Borrowed(text) }
+}
+
 fn matches_forbidden_path(text: &str) -> Option<&'static str> {
-    let norm = text.replace('\\', "/");
+    let norm = normalize_slashes(text);
     for pat in FORBIDDEN_PATHS {
-        let mut search = norm.as_str();
+        let mut search = norm.as_ref();
         while let Some(pos) = search.find(pat) {
             let after = &search[pos + pat.len()..];
             let boundary = after.chars().next().map(|c| matches!(c, '/' | ' ' | '\t' | '\n' | '"' | '\'' | ')' | ',' | ';' | ':' | '*')).unwrap_or(true);
@@ -121,18 +124,21 @@ fn matches_forbidden_path(text: &str) -> Option<&'static str> {
 }
 
 fn is_under_sigil_dir(path: &str) -> bool {
-    let norm = path.replace('\\', "/");
+    let norm = normalize_slashes(path);
     norm == ".sigil" || norm.starts_with(".sigil/") || norm.contains("/.sigil/") || norm.ends_with("/.sigil")
 }
 
 fn contains_sigil_answer(cmd: &str) -> bool {
-    let tokens: Vec<&str> = cmd.split_whitespace().collect();
-    for pair in tokens.windows(2) {
-        let first = pair[0].trim_matches(|c: char| matches!(c, '"' | '\'' | '(' | ';' | '|' | '&'));
-        let second = pair[1].trim_matches(|c: char| matches!(c, '"' | '\'' | ')' | ';' | '|' | '&'));
-        if (first == "sigil" || first.ends_with("/sigil")) && second == "answer" {
+    let mut prev: Option<&str> = None;
+    for raw in cmd.split_whitespace() {
+        let cur = raw.trim_matches(|c: char| matches!(c, '"' | '\'' | ')' | ';' | '|' | '&'));
+        if let Some(first) = prev
+            && (first == "sigil" || first.ends_with("/sigil"))
+            && cur == "answer"
+        {
             return true;
         }
+        prev = Some(raw.trim_matches(|c: char| matches!(c, '"' | '\'' | '(' | ';' | '|' | '&')));
     }
     false
 }
@@ -172,10 +178,7 @@ fn extract_rejected_entries(output: &str) -> Vec<(String, String)> {
 }
 
 fn output_has_apply_json(output: Option<&str>) -> bool {
-    let Some(out) = output else {
-        return false;
-    };
-    out.contains("\"PackStale\"") && out.contains("\"committed\"") && out.contains("\"rejected\"")
+    output.is_some_and(|out| out.contains("\"PackStale\"") && out.contains("\"committed\"") && out.contains("\"rejected\""))
 }
 
 fn classify_rejection(counts: &mut RejectionCounts, handle: String, reason: String) {
@@ -211,6 +214,37 @@ fn classify_rejection(counts: &mut RejectionCounts, handle: String, reason: Stri
     counts.entries.push((handle, reason));
 }
 
+fn audit_shell_call(step: usize, cmd: &str, output: Option<&str>, rep: &mut AuditReport) {
+    if let Some(pat) = matches_forbidden_path(cmd) {
+        rep.violations.push(format!("step {step}: shell command accessed forbidden path `{pat}`: {cmd}"));
+    }
+    if contains_sigil_answer(cmd) {
+        rep.violations.push(format!("step {step}: forbidden `sigil answer` invocation: {cmd}"));
+    }
+    if is_sync_apply_cmd(cmd) || output_has_apply_json(output) {
+        rep.apply_rounds += 1;
+        if let Some(out) = output {
+            for (h, r) in extract_rejected_entries(out) {
+                classify_rejection(&mut rep.rejections, h, r);
+            }
+        }
+    }
+    if is_sync_pack_cmd(cmd) {
+        rep.last_pack_done = output.is_some_and(|o| o.lines().any(|l| l.trim() == "DONE"));
+    }
+}
+
+fn audit_non_shell_call(stage: Stage, step: usize, tool_name: &str, input: &Value, rep: &mut AuditReport) {
+    for p in extract_path_strings(input) {
+        if let Some(pat) = matches_forbidden_path(&p) {
+            rep.violations.push(format!("step {step}: {tool_name} accessed forbidden path `{pat}` ({p})"));
+        }
+        if matches!(stage, Stage::Stage2 | Stage::Stage3) && is_write_tool(tool_name) && is_under_sigil_dir(&p) {
+            rep.violations.push(format!("step {step}: {tool_name} wrote under `.sigil/` ({p})"));
+        }
+    }
+}
+
 pub fn audit_log(stage: Stage, log: &ParsedLog) -> AuditReport {
     let mut rep = AuditReport { completed: log.completed, model: log.init.model.clone(), ..AuditReport::default() };
 
@@ -234,34 +268,10 @@ pub fn audit_log(stage: Stage, log: &ParsedLog) -> AuditReport {
         let step = idx + 1;
         if is_shell_tool(&tc.name) {
             if let Some(cmd) = extract_command_text(&tc.input) {
-                if let Some(pat) = matches_forbidden_path(cmd) {
-                    rep.violations.push(format!("step {step}: shell command accessed forbidden path `{pat}`: {cmd}"));
-                }
-                if contains_sigil_answer(cmd) {
-                    rep.violations.push(format!("step {step}: forbidden `sigil answer` invocation: {cmd}"));
-                }
-                if is_sync_apply_cmd(cmd) || output_has_apply_json(tc.output.as_deref()) {
-                    rep.apply_rounds += 1;
-                    if let Some(ref out) = tc.output {
-                        for (h, r) in extract_rejected_entries(out) {
-                            classify_rejection(&mut rep.rejections, h, r);
-                        }
-                    }
-                }
-                if is_sync_pack_cmd(cmd) {
-                    rep.last_pack_done = tc.output.as_deref().map(|o| o.lines().any(|l| l.trim() == "DONE")).unwrap_or(false);
-                }
+                audit_shell_call(step, cmd, tc.output.as_deref(), &mut rep);
             }
         } else {
-            let paths = extract_path_strings(&tc.input);
-            for p in &paths {
-                if let Some(pat) = matches_forbidden_path(p) {
-                    rep.violations.push(format!("step {step}: {} accessed forbidden path `{pat}` ({p})", tc.name));
-                }
-                if matches!(stage, Stage::Stage2 | Stage::Stage3) && is_write_tool(&tc.name) && is_under_sigil_dir(p) {
-                    rep.violations.push(format!("step {step}: {} wrote under `.sigil/` ({p})", tc.name));
-                }
-            }
+            audit_non_shell_call(stage, step, &tc.name, &tc.input, &mut rep);
         }
     }
 

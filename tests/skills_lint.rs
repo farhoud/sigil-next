@@ -1,8 +1,3 @@
-//! Deterministic lint for agent skill files under `skills/*.md`.
-//!
-//! Checks line budget, CLI subcommand and flag validity against `src/main.rs`,
-//! and required prohibitions and topic tokens for author and review skills.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -56,32 +51,52 @@ fn is_flag_name(s: &str) -> bool {
     first.is_ascii_lowercase() && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
-/// Extract double-quoted string literals from a Rust source slice, skipping line comments.
+fn skip_line_comment(bytes: &[u8], i: &mut usize) -> bool {
+    if bytes[*i] == b'/' && bytes.get(*i + 1) == Some(&b'/') {
+        while *i < bytes.len() && bytes[*i] != b'\n' {
+            *i += 1;
+        }
+        return true;
+    }
+    false
+}
+
+fn read_quoted_string(bytes: &[u8], i: &mut usize) -> String {
+    *i += 1;
+    let mut s = String::new();
+    while *i < bytes.len() && bytes[*i] != b'"' {
+        if bytes[*i] == b'\\' && *i + 1 < bytes.len() {
+            *i += 1;
+        }
+        s.push(bytes[*i] as char);
+        *i += 1;
+    }
+    if *i < bytes.len() {
+        *i += 1;
+    }
+    s
+}
+
+fn char_literal_len(bytes: &[u8], pos: usize) -> Option<usize> {
+    if bytes.get(pos + 1) == Some(&b'\\') && bytes.get(pos + 3) == Some(&b'\'') {
+        Some(4)
+    } else if bytes.get(pos + 2) == Some(&b'\'') {
+        Some(3)
+    } else {
+        None
+    }
+}
+
 fn extract_string_literals(src: &str) -> Vec<String> {
     let bytes = src.as_bytes();
     let mut i = 0;
     let mut out = Vec::new();
     while i < bytes.len() {
-        if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'/') {
-            while i < bytes.len() && bytes[i] != b'\n' {
-                i += 1;
-            }
+        if skip_line_comment(bytes, &mut i) {
             continue;
         }
         if bytes[i] == b'"' {
-            i += 1;
-            let mut s = String::new();
-            while i < bytes.len() && bytes[i] != b'"' {
-                if bytes[i] == b'\\' && i + 1 < bytes.len() {
-                    i += 1;
-                }
-                s.push(bytes[i] as char);
-                i += 1;
-            }
-            if i < bytes.len() {
-                i += 1;
-            }
-            out.push(s);
+            out.push(read_quoted_string(bytes, &mut i));
             continue;
         }
         i += 1;
@@ -133,26 +148,12 @@ fn parse_cli_surface(main_rs: &str) -> CliSurface {
     let mut current_arm: Option<String> = None;
 
     while i < bytes.len() && brace_depth > 0 {
-        let b = bytes[i];
-        if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
-            while i < bytes.len() && bytes[i] != b'\n' {
-                i += 1;
-            }
+        if skip_line_comment(bytes, &mut i) {
             continue;
         }
+        let b = bytes[i];
         if b == b'"' {
-            i += 1;
-            let mut s = String::new();
-            while i < bytes.len() && bytes[i] != b'"' {
-                if bytes[i] == b'\\' && i + 1 < bytes.len() {
-                    i += 1;
-                }
-                s.push(bytes[i] as char);
-                i += 1;
-            }
-            if i < bytes.len() {
-                i += 1;
-            }
+            let s = read_quoted_string(bytes, &mut i);
             if brace_depth == 1 && paren_depth == 0 && bracket_depth == 0 && expect_arm_pattern {
                 subcommands.entry(s.clone()).or_default();
                 current_arm = Some(s);
@@ -164,16 +165,7 @@ fn parse_cli_surface(main_rs: &str) -> CliSurface {
             continue;
         }
         if b == b'\'' {
-            // Skip char literals like `'a'` or `'\''` without misreading lifetimes.
-            if bytes.get(i + 1) == Some(&b'\\') && bytes.get(i + 3) == Some(&b'\'') {
-                i += 4;
-                continue;
-            }
-            if bytes.get(i + 2) == Some(&b'\'') {
-                i += 3;
-                continue;
-            }
-            i += 1;
+            i += char_literal_len(bytes, i).unwrap_or(1);
             continue;
         }
         if brace_depth == 1 && paren_depth == 0 && bracket_depth == 0 {
@@ -236,7 +228,6 @@ fn is_shell_sep(tok: &str) -> bool {
     matches!(tok, "|" | "&&" | "||" | ";")
 }
 
-/// Tokenize a code line into whitespace/separator tokens, keeping quoted strings intact.
 fn tokenize_code(line: &str) -> Vec<String> {
     let mut tokens = Vec::new();
     let chars: Vec<char> = line.chars().collect();
@@ -296,15 +287,14 @@ fn tokenize_code(line: &str) -> Vec<String> {
     tokens
 }
 
-fn check_code_line(line: &str, surface: &CliSurface, errors: &mut Vec<String>) {
+fn check_code_line(line: &str, surface: &CliSurface, all_flags: &BTreeSet<String>, errors: &mut Vec<String>) {
     let tokens = tokenize_code(line);
     if tokens.is_empty() {
         return;
     }
-    // Single-flag inline spans like `--blast` are checked against the global flag union.
     if tokens.len() == 1 {
         if let Some(flag) = clean_flag_token(&tokens[0]) {
-            if !surface.all_flags().contains(flag) {
+            if !all_flags.contains(flag) {
                 errors.push(format!("unknown flag `{flag}`"));
             }
         }
@@ -346,7 +336,6 @@ fn check_code_line(line: &str, surface: &CliSurface, errors: &mut Vec<String>) {
             while j < tokens.len() && !is_shell_sep(&tokens[j]) {
                 let arg = tokens[j].as_str();
                 if sub == "test" && arg == "--" {
-                    // Everything after `--` in `sigil test -- <cmd>` belongs to the wrapped command.
                     return;
                 }
                 if let Some(flag) = clean_flag_token(arg) {
@@ -387,10 +376,9 @@ fn check_commands(text: &str, surface: &CliSurface) -> Vec<String> {
             continue;
         }
         if in_fence {
-            check_code_line(line, surface, &mut errors);
+            check_code_line(line, surface, &all_flags, &mut errors);
             continue;
         }
-        // Split inline backtick spans from prose.
         let mut rest = line;
         while let Some(open) = rest.find('`') {
             let prose = &rest[..open];
@@ -401,7 +389,7 @@ fn check_commands(text: &str, surface: &CliSurface) -> Vec<String> {
                 break;
             };
             let span = &after_open[..close];
-            check_code_line(span, surface, &mut errors);
+            check_code_line(span, surface, &all_flags, &mut errors);
             rest = &after_open[close + 1..];
         }
         check_prose_flags(rest, &all_flags, &mut errors);

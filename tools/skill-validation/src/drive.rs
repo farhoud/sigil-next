@@ -1,5 +1,3 @@
-//! Headless driver spawning `agy` in print mode with stream-json logging and pre/post tree hashes.
-
 use crate::audit::Stage;
 use crate::log::{parse_log, write_compact_log};
 use crate::treehash::hash_tree;

@@ -10,7 +10,7 @@ use drive::{DriveOpts, run_agent};
 use log::{parse_log, write_compact_log};
 use prepare::{PrepareOpts, prepare_stage};
 use score::{ModelTier, render_key, score_stage1_cli, score_stage2_cli, score_stage3_cli};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::exit;
 
 struct Args(Vec<String>);
@@ -21,7 +21,7 @@ impl Args {
     }
 
     fn pos(&self) -> Vec<String> {
-        const WITH_VAL: [&str; 14] = [
+        const WITH_VAL: [&str; 17] = [
             "--skills-dir",
             "--overlay-dir",
             "--brief",
@@ -36,14 +36,16 @@ impl Args {
             "--meta-out",
             "--fixture-dir",
             "--findings",
+            "--model-tier",
+            "--pre-hash",
+            "--post-hash",
         ];
-        const MORE_VAL: [&str; 3] = ["--model-tier", "--pre-hash", "--post-hash"];
         let mut out = Vec::new();
         let mut skip = false;
         for a in &self.0 {
             if skip {
                 skip = false;
-            } else if WITH_VAL.contains(&a.as_str()) || MORE_VAL.contains(&a.as_str()) {
+            } else if WITH_VAL.contains(&a.as_str()) {
                 skip = true;
             } else if !a.starts_with("--") {
                 out.push(a.clone());
@@ -56,6 +58,12 @@ impl Args {
 fn die(msg: &str) -> ! {
     eprintln!("error: {msg}");
     exit(2);
+}
+
+fn run_sibling(run_dir: &Path, suffix: &str) -> PathBuf {
+    let run_name = run_dir.file_name().and_then(|s| s.to_str()).unwrap_or("run");
+    let parent = run_dir.parent().unwrap_or_else(|| Path::new("."));
+    parent.join(format!("{run_name}.{suffix}"))
 }
 
 fn default_agy_bin() -> PathBuf {
@@ -104,8 +112,6 @@ fn main() {
             let stage = Stage::parse(&pos[0]).unwrap_or_else(|e| die(&e));
             let model = pos[1].clone();
             let run_dir = PathBuf::from(&pos[2]);
-            let run_name = run_dir.file_name().and_then(|s| s.to_str()).unwrap_or("run");
-            let parent = run_dir.parent().unwrap_or_else(|| std::path::Path::new("."));
             let opts = DriveOpts {
                 stage,
                 model,
@@ -114,9 +120,9 @@ fn main() {
                 sigil_bin: PathBuf::from(a.val("--sigil-bin").unwrap_or_else(|| "target/debug/sigil".into())),
                 agy_bin: a.val("--agy-bin").map(PathBuf::from).unwrap_or_else(default_agy_bin),
                 timeout_secs: a.val("--timeout").and_then(|s| s.parse().ok()).unwrap_or(1800),
-                log_out: a.val("--log-out").map(PathBuf::from).unwrap_or_else(|| parent.join(format!("{run_name}.stream.jsonl"))),
+                log_out: a.val("--log-out").map(PathBuf::from).unwrap_or_else(|| run_sibling(&run_dir, "stream.jsonl")),
                 compact_out: a.val("--compact-out").map(PathBuf::from),
-                meta_out: a.val("--meta-out").map(PathBuf::from).unwrap_or_else(|| parent.join(format!("{run_name}.meta.json"))),
+                meta_out: a.val("--meta-out").map(PathBuf::from).unwrap_or_else(|| run_sibling(&run_dir, "meta.json")),
             };
             let meta = run_agent(&opts).unwrap_or_else(|e| die(&e));
             println!("{}", serde_json::to_string_pretty(&meta).unwrap());
@@ -162,8 +168,7 @@ fn main() {
                     let mut pre_hash = a.val("--pre-hash");
                     let mut post_hash = a.val("--post-hash");
                     if pre_hash.is_none() {
-                        let run_name = run_dir.file_name().and_then(|s| s.to_str()).unwrap_or("run");
-                        let meta_path = run_dir.parent().unwrap_or_else(|| std::path::Path::new(".")).join(format!("{run_name}.meta.json"));
+                        let meta_path = run_sibling(&run_dir, "meta.json");
                         if let Ok(m) = std::fs::read_to_string(&meta_path)
                             && let Ok(v) = serde_json::from_str::<serde_json::Value>(&m)
                         {
@@ -186,7 +191,7 @@ fn main() {
             }
             let fixture_dir = PathBuf::from(&pos[0]);
             let state_dir = a.val("--state-dir").map(PathBuf::from).unwrap_or_else(|| fixture_dir.join("gold/state"));
-            let rendered = render_key(&fixture_dir, &state_dir).unwrap_or_else(|e| die(&e));
+            let rendered = render_key(&state_dir).unwrap_or_else(|e| die(&e));
             print!("{rendered}");
         }
         "compact" => {

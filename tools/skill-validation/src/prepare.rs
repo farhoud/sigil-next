@@ -1,7 +1,6 @@
-//! Build isolated per-stage working copies without mutating the committed fixture.
-
 use crate::audit::Stage;
 use serde_json::json;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -17,7 +16,7 @@ pub struct PrepareOpts {
     pub state_override: Option<PathBuf>,
 }
 
-fn copy_tree(src: &Path, dst: &Path, skip_names: &[&str]) -> Result<(), String> {
+pub(crate) fn copy_tree(src: &Path, dst: &Path, skip_names: &[&str]) -> Result<(), String> {
     std::fs::create_dir_all(dst).map_err(|e| format!("{}: {e}", dst.display()))?;
     for entry in std::fs::read_dir(src).map_err(|e| format!("{}: {e}", src.display()))? {
         let entry = entry.map_err(|e| e.to_string())?;
@@ -40,6 +39,14 @@ fn copy_tree(src: &Path, dst: &Path, skip_names: &[&str]) -> Result<(), String> 
     Ok(())
 }
 
+fn copy_tree_if_present(src: &Path, dst: &Path, skip_names: &[&str]) -> Result<(), String> {
+    match std::fs::read_dir(src) {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("{}: {e}", src.display())),
+        Ok(_) => copy_tree(src, dst, skip_names),
+    }
+}
+
 fn copy_file_creating_parent(src: &Path, dst: &Path) -> Result<(), String> {
     if let Some(p) = dst.parent() {
         std::fs::create_dir_all(p).map_err(|e| format!("{}: {e}", p.display()))?;
@@ -57,8 +64,10 @@ fn run_git(cwd: &Path, args: &[&str]) -> Result<(), String> {
 }
 
 pub fn prepare_stage(opts: &PrepareOpts) -> Result<(), String> {
-    if opts.run_dir.exists() {
-        std::fs::remove_dir_all(&opts.run_dir).map_err(|e| format!("clean {}: {e}", opts.run_dir.display()))?;
+    if let Err(e) = std::fs::remove_dir_all(&opts.run_dir)
+        && e.kind() != ErrorKind::NotFound
+    {
+        return Err(format!("clean {}: {e}", opts.run_dir.display()));
     }
     std::fs::create_dir_all(&opts.run_dir).map_err(|e| format!("create {}: {e}", opts.run_dir.display()))?;
 
@@ -80,11 +89,11 @@ pub fn prepare_stage(opts: &PrepareOpts) -> Result<(), String> {
         }
         Stage::Stage2 => {
             copy_tree(&opts.fixture_dir, &opts.run_dir, &["gold", ".git", "target", "Cargo.lock"])?;
-            // Strip any accidental state directories from `.sigil/` except config.json and ratchet.lock.
             for sub in ["ir", "bindings", "answers", "cache"] {
-                let p = opts.run_dir.join(".sigil").join(sub);
-                if p.exists() {
-                    std::fs::remove_dir_all(&p).map_err(|e| e.to_string())?;
+                if let Err(e) = std::fs::remove_dir_all(opts.run_dir.join(".sigil").join(sub))
+                    && e.kind() != ErrorKind::NotFound
+                {
+                    return Err(e.to_string());
                 }
             }
             if let Some(ref ov) = opts.overlay_dir {
@@ -99,10 +108,7 @@ pub fn prepare_stage(opts: &PrepareOpts) -> Result<(), String> {
             }
             let state_src = opts.state_override.clone().unwrap_or_else(|| opts.fixture_dir.join("gold/state"));
             for sub in ["ir", "bindings"] {
-                let from = state_src.join(sub);
-                if from.exists() {
-                    copy_tree(&from, &opts.run_dir.join(".sigil").join(sub), &[])?;
-                }
+                copy_tree_if_present(&state_src.join(sub), &opts.run_dir.join(".sigil").join(sub), &[])?;
             }
             copy_file_creating_parent(&opts.skills_dir.join("sigil-review.md"), &opts.run_dir.join("skills/sigil-review.md"))?;
             run_git(&opts.run_dir, &["init", "-q"])?;

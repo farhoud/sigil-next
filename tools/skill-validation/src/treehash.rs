@@ -1,7 +1,6 @@
-//! Deterministic SHA-256 directory tree hash using only the standard library.
-
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::io::Read;
+use std::path::{Path, PathBuf};
 
 const K: [u32; 64] = [
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74,
@@ -108,7 +107,7 @@ fn is_excluded(rel: &str) -> bool {
         || rel.starts_with(".sigil/cache/")
 }
 
-fn collect_files(root: &Path, dir: &Path, out: &mut BTreeMap<String, Vec<u8>>) -> Result<(), String> {
+fn collect_paths(root: &Path, dir: &Path, out: &mut BTreeMap<String, PathBuf>) -> Result<(), String> {
     let entries = std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     for entry in entries {
         let entry = entry.map_err(|e| e.to_string())?;
@@ -122,25 +121,27 @@ fn collect_files(root: &Path, dir: &Path, out: &mut BTreeMap<String, Vec<u8>>) -
             continue;
         }
         if ft.is_dir() {
-            collect_files(root, &path, out)?;
+            collect_paths(root, &path, out)?;
         } else if ft.is_file() {
-            let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-            out.insert(rel, bytes);
+            out.insert(rel, path);
         }
     }
     Ok(())
 }
 
-/// Deterministic SHA-256 hash over every non-excluded file's relative path and bytes.
 pub fn hash_tree(root: &Path) -> Result<String, String> {
     let mut files = BTreeMap::new();
-    collect_files(root, root, &mut files)?;
+    collect_paths(root, root, &mut files)?;
     let mut hasher = Sha256::new();
-    for (rel, bytes) in files {
+    let mut buf = Vec::new();
+    for (rel, path) in files {
+        buf.clear();
+        let mut file = std::fs::File::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        file.read_to_end(&mut buf).map_err(|e| format!("{}: {e}", path.display()))?;
         hasher.update(rel.as_bytes());
         hasher.update(&[0u8]);
-        hasher.update(&(bytes.len() as u64).to_be_bytes());
-        hasher.update(&bytes);
+        hasher.update(&(buf.len() as u64).to_be_bytes());
+        hasher.update(&buf);
     }
     Ok(hasher.finalize_hex())
 }
@@ -149,7 +150,7 @@ pub fn hash_tree(root: &Path) -> Result<String, String> {
 mod tests {
     use super::*;
 
-    fn temp_dir(name: &str) -> std::path::PathBuf {
+    fn temp_dir(name: &str) -> PathBuf {
         let p = std::env::temp_dir().join(format!("skillval-treehash-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&p);
         std::fs::create_dir_all(&p).unwrap();
@@ -174,18 +175,15 @@ mod tests {
 
         let h0 = hash_tree(&root).unwrap();
 
-        // Ignored locations must not change the hash.
         std::fs::write(root.join(".sigil/cache/proofs.json"), "{\"tests\":{}}\n").unwrap();
         std::fs::write(root.join("target/debug.txt"), "build output").unwrap();
         std::fs::write(root.join("Cargo.lock"), "lock").unwrap();
         assert_eq!(hash_tree(&root).unwrap(), h0);
 
-        // Editing source must change the hash.
         std::fs::write(root.join("src/billing.rs"), "pub fn bill() { /* edited */ }\n").unwrap();
         let h1 = hash_tree(&root).unwrap();
         assert_ne!(h1, h0);
 
-        // Editing ratchet.lock must change the hash.
         std::fs::write(root.join(".sigil/ratchet.lock"), "{\"Billing\":{}}\n").unwrap();
         let h2 = hash_tree(&root).unwrap();
         assert_ne!(h2, h1);

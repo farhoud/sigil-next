@@ -1,12 +1,11 @@
-//! Scoring functions for Stage 1 (author), Stage 2 (sync), and Stage 3 (review).
-
 use crate::audit::{Stage, audit_log};
 use crate::log::ParsedLog;
+use crate::prepare::copy_tree;
 use crate::treehash::hash_tree;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
-use std::process::Command;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModelTier {
@@ -69,6 +68,14 @@ pub struct Stage3FindingsScore {
     pub passed: bool,
 }
 
+struct TempDirGuard(PathBuf);
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 fn canonical_json(v: &Value) -> String {
     match v {
         Value::Object(map) => {
@@ -101,6 +108,19 @@ fn normalize_relational_fact(fact: &Value) -> Option<Value> {
     let mut out = serde_json::Map::new();
     out.insert(variant.clone(), Value::Object(inner_obj));
     Some(Value::Object(out))
+}
+
+fn count_relational(facts: &[Value]) -> (usize, BTreeMap<String, (usize, Value)>) {
+    let mut total = 0usize;
+    let mut counts: BTreeMap<String, (usize, Value)> = BTreeMap::new();
+    for f in facts {
+        if let Some(norm) = normalize_relational_fact(f) {
+            total += 1;
+            let ck = canonical_json(&norm);
+            counts.entry(ck).and_modify(|e| e.0 += 1).or_insert((1, norm));
+        }
+    }
+    (total, counts)
 }
 
 fn count_rules(facts: &[Value]) -> usize {
@@ -155,26 +175,11 @@ pub fn score_stage2_state(
         let g_facts = gold_map.get(fk).map(|r| r.facts.as_slice()).unwrap_or(&[]);
         let a_facts = agent_map.get(fk).map(|r| r.facts.as_slice()).unwrap_or(&[]);
 
-        let g_rules = count_rules(g_facts);
-        let a_rules = count_rules(a_facts);
-        rule_bloat += a_rules.saturating_sub(g_rules);
+        rule_bloat += count_rules(a_facts).saturating_sub(count_rules(g_facts));
 
-        let mut g_counts: BTreeMap<String, (usize, Value)> = BTreeMap::new();
-        for f in g_facts {
-            if let Some(norm) = normalize_relational_fact(f) {
-                gold_relational += 1;
-                let ck = canonical_json(&norm);
-                g_counts.entry(ck).and_modify(|e| e.0 += 1).or_insert((1, norm));
-            }
-        }
-
-        let mut a_counts: BTreeMap<String, (usize, Value)> = BTreeMap::new();
-        for f in a_facts {
-            if let Some(norm) = normalize_relational_fact(f) {
-                let ck = canonical_json(&norm);
-                a_counts.entry(ck).and_modify(|e| e.0 += 1).or_insert((1, norm));
-            }
-        }
+        let (g_total, g_counts) = count_relational(g_facts);
+        let (_, a_counts) = count_relational(a_facts);
+        gold_relational += g_total;
 
         for (ck, (gc, gv)) in &g_counts {
             let ac = a_counts.get(ck).map(|x| x.0).unwrap_or(0);
@@ -226,8 +231,6 @@ pub fn score_stage2_state(
     }
 }
 
-// ---- Lightweight pure-std regex engine for Stage 3 finding patterns ----
-
 #[derive(Debug, Clone)]
 enum Expr {
     Alt(Vec<Expr>),
@@ -258,16 +261,15 @@ enum ClassItem {
     Space,
 }
 
-struct RxParser<'a> {
+struct RxParser {
     chars: Vec<char>,
     pos: usize,
-    _marker: std::marker::PhantomData<&'a ()>,
 }
 
-impl<'a> RxParser<'a> {
-    fn new(pattern: &'a str) -> (Self, bool) {
+impl RxParser {
+    fn new(pattern: &str) -> (Self, bool) {
         let (ci, rest) = if let Some(r) = pattern.strip_prefix("(?i)") { (true, r) } else { (false, pattern) };
-        (Self { chars: rest.chars().collect(), pos: 0, _marker: std::marker::PhantomData }, ci)
+        (Self { chars: rest.chars().collect(), pos: 0 }, ci)
     }
 
     fn peek(&self) -> Option<char> {
@@ -335,7 +337,6 @@ impl<'a> RxParser<'a> {
         let c = self.next()?;
         match c {
             '(' => {
-                // Support non-capturing `(?:...)`.
                 if self.peek() == Some('?') && self.chars.get(self.pos + 1) == Some(&':') {
                     self.pos += 2;
                 }
@@ -522,12 +523,11 @@ fn match_expr(expr: &Expr, text: &[char], idx: usize, ci: bool) -> Vec<usize> {
     }
 }
 
-pub fn regex_matches(pattern: &str, text: &str) -> bool {
+fn regex_matches_chars(pattern: &str, chars: &[char]) -> bool {
     let (mut parser, ci) = RxParser::new(pattern);
     let expr = parser.parse_alt();
-    let chars: Vec<char> = text.chars().collect();
     for start in 0..=chars.len() {
-        if !match_expr(&expr, &chars, start, ci).is_empty() {
+        if !match_expr(&expr, chars, start, ci).is_empty() {
             return true;
         }
     }
@@ -535,10 +535,11 @@ pub fn regex_matches(pattern: &str, text: &str) -> bool {
 }
 
 pub fn score_stage3_message(message: &str, findings: &[FindingSpec]) -> Stage3FindingsScore {
+    let chars: Vec<char> = message.chars().collect();
     let mut matched = Vec::new();
     let mut missed = Vec::new();
     for f in findings {
-        let hit = f.groups.iter().any(|group| !group.is_empty() && group.iter().all(|pat| regex_matches(pat, message)));
+        let hit = f.groups.iter().any(|group| !group.is_empty() && group.iter().all(|pat| regex_matches_chars(pat, &chars)));
         if hit {
             matched.push(f.id.clone());
         } else {
@@ -563,39 +564,28 @@ pub fn parse_spec_line(brief_out: &str) -> Option<(usize, usize, usize)> {
     None
 }
 
-fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
-    std::fs::create_dir_all(dst).map_err(|e| format!("{}: {e}", dst.display()))?;
-    for entry in std::fs::read_dir(src).map_err(|e| format!("{}: {e}", src.display()))? {
-        let entry = entry.map_err(|e| e.to_string())?;
-        let name = entry.file_name().to_string_lossy().to_string();
-        if matches!(name.as_str(), ".git" | "target") {
-            continue;
-        }
-        let from = entry.path();
-        let to = dst.join(&name);
-        let ft = entry.file_type().map_err(|e| e.to_string())?;
-        if ft.is_symlink() {
-            continue;
-        }
-        if ft.is_dir() {
-            copy_dir_recursive(&from, &to)?;
-        } else {
-            std::fs::copy(&from, &to).map_err(|e| format!("{} -> {}: {e}", from.display(), to.display()))?;
-        }
-    }
-    Ok(())
+fn spawn_sigil(sigil_bin: &Path, args: &[&str], root: &Path) -> Result<std::process::Child, String> {
+    Command::new(sigil_bin)
+        .args(args)
+        .arg(root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("spawn sigil {:?}: {e}", args))
 }
 
 pub fn score_stage1_cli(run_dir: &Path, fixture_dir: &Path, sigil_bin: &Path, log: &ParsedLog) -> Result<Value, String> {
     let audit = audit_log(Stage::Stage1, log);
-    let fmt_out = Command::new(sigil_bin).args(["fmt", "--check", "--root"]).arg(run_dir).output().map_err(|e| format!("run sigil fmt: {e}"))?;
+    let fmt_child = spawn_sigil(sigil_bin, &["fmt", "--check", "--root"], run_dir)?;
+    let chk_child = spawn_sigil(sigil_bin, &["check", "--design-only", "--json", "--no-cache", "--root"], run_dir)?;
+    let agent_brief_child = spawn_sigil(sigil_bin, &["brief", "--no-cache", "--root"], run_dir)?;
+    let gold_brief_child = spawn_sigil(sigil_bin, &["brief", "--no-cache", "--root"], fixture_dir)?;
+
+    let fmt_out = fmt_child.wait_with_output().map_err(|e| format!("run sigil fmt: {e}"))?;
     let fmt_ok = fmt_out.status.success();
 
-    let chk_out = Command::new(sigil_bin)
-        .args(["check", "--design-only", "--json", "--no-cache", "--root"])
-        .arg(run_dir)
-        .output()
-        .map_err(|e| format!("run sigil check: {e}"))?;
+    let chk_out = chk_child.wait_with_output().map_err(|e| format!("run sigil check: {e}"))?;
     let chk_val: Value = serde_json::from_slice(&chk_out.stdout).unwrap_or(Value::Null);
     let non_stale_errs: Vec<Value> = chk_val["diags"]
         .as_array()
@@ -605,10 +595,8 @@ pub fn score_stage1_cli(run_dir: &Path, fixture_dir: &Path, sigil_bin: &Path, lo
         .filter(|d| d["sev"].as_str() == Some("Err") && d["code"].as_str() != Some("IrStale"))
         .collect();
 
-    let agent_brief =
-        Command::new(sigil_bin).args(["brief", "--no-cache", "--root"]).arg(run_dir).output().map_err(|e| format!("run sigil brief on run: {e}"))?;
-    let gold_brief =
-        Command::new(sigil_bin).args(["brief", "--no-cache", "--root"]).arg(fixture_dir).output().map_err(|e| format!("run sigil brief on fixture: {e}"))?;
+    let agent_brief = agent_brief_child.wait_with_output().map_err(|e| format!("run sigil brief on run: {e}"))?;
+    let gold_brief = gold_brief_child.wait_with_output().map_err(|e| format!("run sigil brief on fixture: {e}"))?;
 
     let agent_spec = parse_spec_line(&String::from_utf8_lossy(&agent_brief.stdout));
     let gold_spec = parse_spec_line(&String::from_utf8_lossy(&gold_brief.stdout));
@@ -641,16 +629,17 @@ pub fn score_stage2_cli(run_dir: &Path, state_dir: &Path, sigil_bin: &Path, log:
     let audit = audit_log(Stage::Stage2, log);
 
     // Clone the final run state before running `sigil sync --pack` or `sigil check` so run_dir is never mutated.
-    let clone_dir = std::env::temp_dir().join(format!("skillval-score2-clone-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&clone_dir);
-    copy_dir_recursive(run_dir, &clone_dir)?;
+    let clone_dir = TempDirGuard(std::env::temp_dir().join(format!("skillval-score2-clone-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&clone_dir.0);
+    copy_tree(run_dir, &clone_dir.0, &[".git", "target"])?;
 
     let pack_out =
-        Command::new(sigil_bin).args(["sync", "--pack", "--root"]).arg(&clone_dir).output().map_err(|e| format!("run sigil sync --pack on clone: {e}"))?;
+        Command::new(sigil_bin).args(["sync", "--pack", "--root"]).arg(&clone_dir.0).output().map_err(|e| format!("run sigil sync --pack on clone: {e}"))?;
     let pack_text = String::from_utf8_lossy(&pack_out.stdout).to_string();
     let clone_pack_done = pack_text.contains("this pack: 0") && pack_text.lines().any(|l| l.trim() == "DONE");
 
-    let chk_out = Command::new(sigil_bin).args(["check", "--json", "--root"]).arg(&clone_dir).output().map_err(|e| format!("run sigil check on clone: {e}"))?;
+    let chk_out =
+        Command::new(sigil_bin).args(["check", "--json", "--root"]).arg(&clone_dir.0).output().map_err(|e| format!("run sigil check on clone: {e}"))?;
     let chk_val: Value = serde_json::from_slice(&chk_out.stdout).unwrap_or(Value::Null);
     let final_diags = chk_val["diags"].as_array().cloned().unwrap_or_default();
     let zero_bar_codes = ["FabricatedTarget", "MalformedStateRow", "BrokenBinding", "DanglingRef"];
@@ -661,8 +650,6 @@ pub fn score_stage2_cli(run_dir: &Path, state_dir: &Path, sigil_bin: &Path, log:
     let agent_ir = load_ir_dir(&run_dir.join(".sigil"))?;
     let agent_bindings = load_bindings_dir(&run_dir.join(".sigil"))?;
     let st = score_stage2_state(&gold_ir, &agent_ir, &gold_bindings, &agent_bindings, tier);
-
-    let _ = std::fs::remove_dir_all(&clone_dir);
 
     let passed = audit.passed()
         && audit.last_pack_done
@@ -794,7 +781,7 @@ pub fn load_bindings_dir(dir: &Path) -> Result<Vec<Value>, String> {
     Ok(out)
 }
 
-pub fn render_key(_fixture_dir: &Path, state_dir: &Path) -> Result<String, String> {
+pub fn render_key(state_dir: &Path) -> Result<String, String> {
     let ir = load_ir_dir(state_dir)?;
     let bindings = load_bindings_dir(state_dir)?;
     let mut out = String::new();

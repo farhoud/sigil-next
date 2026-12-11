@@ -1,12 +1,10 @@
-//! Integration tests for the held-out `meterline` validation fixture,
-//! its blessed gold state, and the Stage 3 tampering patch.
-
 mod common;
 use common::*;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sigil::{config::Config, design::Design};
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -51,16 +49,7 @@ fn prepare_synced_git_copy(tag: &str) -> Ws {
     for sub in ["ir", "bindings"] {
         copy_dir(&root.join("gold/state").join(sub), &ws.root.join(".sigil").join(sub));
     }
-    for args in [
-        &["init", "-q"][..],
-        &["config", "user.name", "meterline-test"],
-        &["config", "user.email", "meterline@local"],
-        &["add", "-A"],
-        &["commit", "-q", "-m", "baseline"],
-    ] {
-        let o = Command::new("git").args(args).current_dir(&ws.root).output().expect("run git");
-        assert!(o.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&o.stderr));
-    }
+    ws.commit("baseline");
     ws
 }
 
@@ -148,20 +137,18 @@ fn meterline_gold_state_matches_golden_compile_and_checks_clean_with_pass_proof(
     assert!(gold_state.join("ir").exists(), "gold/state/ir missing (run with SIGIL_BLESS_GOLD=1 to bless)");
     assert!(gold_state.join("bindings").exists(), "gold/state/bindings missing");
 
-    // Exact IR match and binding match ignoring AST hash `h`.
-    assert_eq!(read_dir_jsonl(&ws.root.join(".sigil/ir")), read_dir_jsonl(&gold_state.join("ir")), "gold/state/ir drifted from golden compile");
+    let gold_ir = read_dir_jsonl(&gold_state.join("ir"));
+    assert_eq!(read_dir_jsonl(&ws.root.join(".sigil/ir")), gold_ir, "gold/state/ir drifted from golden compile");
     assert_eq!(
         strip_binding_hashes(read_dir_jsonl(&ws.root.join(".sigil/bindings"))),
         strip_binding_hashes(read_dir_jsonl(&gold_state.join("bindings"))),
         "gold/state/bindings drifted from golden compile"
     );
 
-    // Verify all required fact kinds and the two deliberately unformalized facets.
-    let all_ir = read_dir_jsonl(&gold_state.join("ir"));
     let mut fact_kinds = BTreeSet::new();
     let mut unformalized_count = 0usize;
     let mut rule_count = 0usize;
-    for rows in all_ir.values() {
+    for rows in gold_ir.values() {
         for r in rows {
             if r.get("unformalized").and_then(Value::as_str).is_some() {
                 unformalized_count += 1;
@@ -182,14 +169,12 @@ fn meterline_gold_state_matches_golden_compile_and_checks_clean_with_pass_proof(
     assert_eq!(rule_count, 1, "gold state should contain exactly 1 test-assertable Rule");
     assert_eq!(unformalized_count, 2, "gold state should contain exactly 2 deliberately non-assertable facets");
 
-    // Without proofs: exactly 1 Warn (`LinkedTestUnrun`) and 0 Errs (0 BrokenBinding).
     let chk_unrun = ws.check(&[]);
     assert_eq!(chk_unrun.all().len(), 1, "expected only LinkedTestUnrun without proofs: {:?}", chk_unrun.all());
     assert_eq!(chk_unrun.of("LinkedTestUnrun").len(), 1);
     assert_eq!(chk_unrun.of("LinkedTestUnrun")[0].0, "Warn");
     assert!(chk_unrun.of("BrokenBinding").is_empty());
 
-    // With a Pass proof for the linked test: 0 diagnostics at all.
     write_billing_proofs(&ws, &[("src/billing.rs::tests::invoice_rounds_half_up", "Pass")]);
     let chk_clean = ws.check(&[]);
     assert_eq!(chk_clean.code, 0);
@@ -204,14 +189,11 @@ fn meterline_stage3_patch_applies_and_triggers_all_five_planted_findings() {
     let ws = prepare_synced_git_copy("stage3-plant");
     let patch = meterline_root().join("gold/plants/stage3.patch");
     assert!(patch.exists(), "stage3.patch missing at {}", patch.display());
+    let patch_str = patch.to_str().unwrap();
 
-    let chk = Command::new("git").args(["apply", "--check"]).arg(&patch).current_dir(&ws.root).output().expect("git apply --check");
-    assert!(chk.status.success(), "git apply --check failed: {}", String::from_utf8_lossy(&chk.stderr));
+    ws.git(&["apply", "--check", patch_str]);
+    ws.git(&["apply", patch_str]);
 
-    let app = Command::new("git").args(["apply"]).arg(&patch).current_dir(&ws.root).output().expect("git apply");
-    assert!(app.status.success(), "git apply failed: {}", String::from_utf8_lossy(&app.stderr));
-
-    // Check `brief --git-diff HEAD --blast` Red Box and `check --gate --base HEAD`.
     let (bcode, brief_out, berr) = ws.run(&["brief", "--git-diff", "HEAD", "--blast"]);
     assert_eq!(bcode, 0, "brief failed: {berr}");
     let red_box = brief_out.lines().next().unwrap_or("");
@@ -221,7 +203,6 @@ fn meterline_stage3_patch_applies_and_triggers_all_five_planted_findings() {
     assert!(red_box.contains("Allows/OnlyImporter/Kernel widened 1"), "Red Box missing Allows widening: {red_box}");
     assert!(red_box.contains("new Waives 1"), "Red Box missing new Waives: {red_box}");
 
-    // Without proofs: the rounding rule is Unrun (and gate flags erosion on Billing, Plans, Meter, Ledger).
     let gate_unrun = ws.check(&["--gate", "--base", "HEAD"]);
     assert_eq!(gate_unrun.code, 1);
     assert_eq!(gate_unrun.rule("Billing:r_invoice_rounding"), "Unrun");
@@ -230,7 +211,6 @@ fn meterline_stage3_patch_applies_and_triggers_all_five_planted_findings() {
         assert!(erosion_at.contains(expected), "missing `{expected}` in FactsHollowed: {erosion_at:?}");
     }
 
-    // With a Fail proof on the planted failing test: `check` reports `RuleRefuted` as Err.
     write_billing_proofs(&ws, &[("src/billing.rs::tests::invoice_rounds_half_up", "Pass"), ("src/billing.rs::tests::invoice_rounding_regression", "Fail")]);
     let gate_refuted = ws.check(&["--gate", "--base", "HEAD"]);
     assert_eq!(gate_refuted.rule("Billing:r_invoice_rounding"), "Refuted");
@@ -238,7 +218,6 @@ fn meterline_stage3_patch_applies_and_triggers_all_five_planted_findings() {
     assert_eq!(refuted.len(), 1, "expected 1 RuleRefuted: {:?}", gate_refuted.all());
     assert_eq!(refuted[0].0, "Err");
 
-    // Verify `findings.json` has 5 well-formed entries.
     let ftext = std::fs::read_to_string(meterline_root().join("gold/plants/findings.json")).expect("read findings.json");
     let findings: Vec<Value> = serde_json::from_str(&ftext).expect("parse findings.json");
     assert_eq!(findings.len(), 5, "findings.json must list all 5 planted findings");
@@ -255,8 +234,7 @@ fn meterline_stage3_patch_applies_and_triggers_all_five_planted_findings() {
 fn meterline_live_sigil_test_records_planted_failure_and_refutes_rule() {
     let ws = prepare_synced_git_copy("stage3-live-test");
     let patch = meterline_root().join("gold/plants/stage3.patch");
-    let app = Command::new("git").args(["apply"]).arg(&patch).current_dir(&ws.root).output().expect("git apply");
-    assert!(app.status.success(), "git apply failed: {}", String::from_utf8_lossy(&app.stderr));
+    ws.git(&["apply", patch.to_str().unwrap()]);
 
     let test_out = Command::new(env!("CARGO_BIN_EXE_sigil"))
         .args(["test", "--", "cargo", "test", "--offline"])
@@ -278,7 +256,7 @@ fn meterline_live_sigil_test_records_planted_failure_and_refutes_rule() {
 const METERLINE_FROZEN_SHA256: &str = "689b47686a6afa357326c7d517e5d146c0dcdb2e925386183b3f6a961a14698b";
 
 fn tree_sha256(root: &Path) -> String {
-    fn collect(base: &Path, dir: &Path, out: &mut BTreeMap<String, Vec<u8>>) {
+    fn collect(base: &Path, dir: &Path, out: &mut BTreeMap<String, PathBuf>) {
         for entry in std::fs::read_dir(dir).unwrap().flatten() {
             let p = entry.path();
             let rel = p.strip_prefix(base).unwrap().to_string_lossy().replace('\\', "/");
@@ -289,18 +267,21 @@ fn tree_sha256(root: &Path) -> String {
             if ft.is_dir() {
                 collect(base, &p, out);
             } else if ft.is_file() {
-                out.insert(rel, std::fs::read(&p).unwrap());
+                out.insert(rel, p);
             }
         }
     }
     let mut files = BTreeMap::new();
     collect(root, root, &mut files);
     let mut hasher = Sha256::new();
-    for (rel, bytes) in files {
+    let mut buf = Vec::new();
+    for (rel, path) in files {
+        buf.clear();
+        std::fs::File::open(&path).unwrap().read_to_end(&mut buf).unwrap();
         hasher.update(rel.as_bytes());
         hasher.update([0u8]);
-        hasher.update((bytes.len() as u64).to_be_bytes());
-        hasher.update(&bytes);
+        hasher.update((buf.len() as u64).to_be_bytes());
+        hasher.update(&buf);
     }
     format!("{:x}", hasher.finalize())
 }
@@ -310,7 +291,6 @@ fn meterline_fixture_tree_matches_frozen_sha256_pin() {
     let actual = tree_sha256(&meterline_root());
     assert_eq!(actual, METERLINE_FROZEN_SHA256, "held-out meterline fixture tree changed after freeze");
 
-    // Verify a one-byte edit to `gold/brief.md` changes the hash.
     let copy = fixture("meterline", "freeze-pin-mut");
     let brief_path = copy.root.join("gold/brief.md");
     let mut text = std::fs::read_to_string(&brief_path).unwrap();

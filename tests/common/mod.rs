@@ -689,11 +689,6 @@ pub fn rooms_comp_cfg(ws: &Ws, comp: &str, f: &dyn Fn(&mut Value)) {
     rooms_set_config(ws, &|v| f(&mut v["tools"]["sigil"]["components"][comp]));
 }
 
-// ---- meterline held-out fixture golden helpers ----
-
-/// Golden IR facts for every compiled facet of `tests/fixtures/meterline/`.
-/// Returns `None` for the two deliberately non-assertable quality constraints so
-/// `Ws::compile` records them as `unformalized: "background_prose"`.
 pub fn meterline_golden(comp: &str, contract: &str, prose: &str) -> Option<Value> {
     let p = |s: &str| prose.contains(s);
     let allows = |s: &str, ts: &[&str], by: &str| -> Vec<Value> {
@@ -769,15 +764,12 @@ pub fn meterline_golden(comp: &str, contract: &str, prose: &str) -> Option<Value
     Some(json!(v))
 }
 
-/// Golden bind picker for `tests/fixtures/meterline/`.
 pub fn meterline_bind(_comp: &str, _tag: &str, cands: &[&str]) -> Option<String> {
     cands.first().map(|s| (*s).to_string())
 }
 
-/// Compile a fresh copy of `tests/fixtures/meterline/` with its golden facts and rule bindings.
 pub fn meterline_compiled(tag: &str) -> (Ws, Stats) {
     let ws = fixture("meterline", tag);
-    // Remove `gold/` from the temp copy so it matches a clean workspace.
     let _ = std::fs::remove_dir_all(ws.root.join("gold"));
     let st = ws.compile(&meterline_golden, &meterline_bind);
     let r = ws.apply(
