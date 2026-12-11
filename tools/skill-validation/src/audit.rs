@@ -216,6 +216,8 @@ pub fn audit_log(stage: Stage, log: &ParsedLog) -> AuditReport {
 
     if !log.completed {
         rep.violations.push("incomplete run: log ended without a terminal result event".into());
+    } else if log.status.as_deref().is_some_and(|s| s.eq_ignore_ascii_case("error")) {
+        rep.violations.push("incomplete run: terminal result reported ERROR status".into());
     }
 
     for sk in &log.init.skills {

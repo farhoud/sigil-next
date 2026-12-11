@@ -24,7 +24,7 @@ impl ModelTier {
 
     pub fn from_model_name(name: &str) -> Self {
         let lower = name.to_ascii_lowercase();
-        if lower.contains("haiku") || lower.contains("carbon") || lower.contains("flash") || lower.contains("weak") {
+        if lower.contains("haiku") || lower.contains("carbon") || lower.contains("hydrogen") || lower.contains("flash") || lower.contains("weak") {
             ModelTier::Weak
         } else {
             ModelTier::Primary
