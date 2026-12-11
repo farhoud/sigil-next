@@ -68,12 +68,24 @@ pub struct Stage3FindingsScore {
     pub passed: bool,
 }
 
-struct TempDirGuard(PathBuf);
+pub(crate) struct TempDirGuard(pub(crate) PathBuf);
 
 impl Drop for TempDirGuard {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
+}
+
+fn parse_check_diags(out: &std::process::Output, label: &str) -> Result<Vec<Value>, String> {
+    if !matches!(out.status.code(), Some(0 | 1)) {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(format!("{label} failed ({}): {}", out.status, stderr.trim()));
+    }
+    let val: Value = serde_json::from_slice(&out.stdout).map_err(|e| {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        format!("{label} returned invalid JSON: {e}; stderr: {}", stderr.trim())
+    })?;
+    val.get("diags").and_then(Value::as_array).cloned().ok_or_else(|| format!("{label} JSON output missing `diags` array"))
 }
 
 fn canonical_json(v: &Value) -> String {
@@ -586,11 +598,7 @@ pub fn score_stage1_cli(run_dir: &Path, fixture_dir: &Path, sigil_bin: &Path, lo
     let fmt_ok = fmt_out.status.success();
 
     let chk_out = chk_child.wait_with_output().map_err(|e| format!("run sigil check: {e}"))?;
-    let chk_val: Value = serde_json::from_slice(&chk_out.stdout).unwrap_or(Value::Null);
-    let non_stale_errs: Vec<Value> = chk_val["diags"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default()
+    let non_stale_errs: Vec<Value> = parse_check_diags(&chk_out, "sigil check --design-only --json")?
         .into_iter()
         .filter(|d| d["sev"].as_str() == Some("Err") && d["code"].as_str() != Some("IrStale"))
         .collect();
@@ -640,15 +648,14 @@ pub fn score_stage2_cli(run_dir: &Path, state_dir: &Path, sigil_bin: &Path, log:
 
     let chk_out =
         Command::new(sigil_bin).args(["check", "--json", "--root"]).arg(&clone_dir.0).output().map_err(|e| format!("run sigil check on clone: {e}"))?;
-    let chk_val: Value = serde_json::from_slice(&chk_out.stdout).unwrap_or(Value::Null);
-    let final_diags = chk_val["diags"].as_array().cloned().unwrap_or_default();
+    let final_diags = parse_check_diags(&chk_out, "sigil check --json")?;
     let zero_bar_codes = ["FabricatedTarget", "MalformedStateRow", "BrokenBinding", "DanglingRef"];
     let final_zero_bar_diags: Vec<Value> = final_diags.iter().filter(|d| d["code"].as_str().is_some_and(|c| zero_bar_codes.contains(&c))).cloned().collect();
 
-    let gold_ir = load_ir_dir(state_dir)?;
-    let gold_bindings = load_bindings_dir(state_dir)?;
-    let agent_ir = load_ir_dir(&run_dir.join(".sigil"))?;
-    let agent_bindings = load_bindings_dir(&run_dir.join(".sigil"))?;
+    let gold_ir = load_ir_dir(state_dir, true)?;
+    let gold_bindings = load_bindings_dir(state_dir, true)?;
+    let agent_ir = load_ir_dir(&run_dir.join(".sigil"), false)?;
+    let agent_bindings = load_bindings_dir(&run_dir.join(".sigil"), false)?;
     let st = score_stage2_state(&gold_ir, &agent_ir, &gold_bindings, &agent_bindings, tier);
 
     let passed = audit.passed()
@@ -731,11 +738,13 @@ pub fn parse_findings_json(text: &str) -> Result<Vec<FindingSpec>, String> {
     Ok(out)
 }
 
-pub fn load_ir_dir(dir: &Path) -> Result<BTreeMap<String, Vec<IrRowData>>, String> {
+pub fn load_ir_dir(dir: &Path, require_dir: bool) -> Result<BTreeMap<String, Vec<IrRowData>>, String> {
     let mut out: BTreeMap<String, Vec<IrRowData>> = BTreeMap::new();
     let ir_dir = dir.join("ir");
-    let Ok(rd) = std::fs::read_dir(&ir_dir) else {
-        return Ok(out);
+    let rd = match std::fs::read_dir(&ir_dir) {
+        Ok(rd) => rd,
+        Err(e) if !require_dir && e.kind() == std::io::ErrorKind::NotFound => return Ok(out),
+        Err(e) => return Err(format!("read {}: {e}", ir_dir.display())),
     };
     for entry in rd.flatten() {
         let p = entry.path();
@@ -760,11 +769,13 @@ pub fn load_ir_dir(dir: &Path) -> Result<BTreeMap<String, Vec<IrRowData>>, Strin
     Ok(out)
 }
 
-pub fn load_bindings_dir(dir: &Path) -> Result<Vec<Value>, String> {
+pub fn load_bindings_dir(dir: &Path, require_dir: bool) -> Result<Vec<Value>, String> {
     let mut out = Vec::new();
     let b_dir = dir.join("bindings");
-    let Ok(rd) = std::fs::read_dir(&b_dir) else {
-        return Ok(out);
+    let rd = match std::fs::read_dir(&b_dir) {
+        Ok(rd) => rd,
+        Err(e) if !require_dir && e.kind() == std::io::ErrorKind::NotFound => return Ok(out),
+        Err(e) => return Err(format!("read {}: {e}", b_dir.display())),
     };
     let mut paths: Vec<_> = rd.flatten().map(|e| e.path()).filter(|p| p.extension().and_then(|e| e.to_str()) == Some("jsonl")).collect();
     paths.sort();
@@ -782,8 +793,8 @@ pub fn load_bindings_dir(dir: &Path) -> Result<Vec<Value>, String> {
 }
 
 pub fn render_key(state_dir: &Path) -> Result<String, String> {
-    let ir = load_ir_dir(state_dir)?;
-    let bindings = load_bindings_dir(state_dir)?;
+    let ir = load_ir_dir(state_dir, true)?;
+    let bindings = load_bindings_dir(state_dir, true)?;
     let mut out = String::new();
     out.push_str("# Gold Answer Key\n\n");
     out.push_str("## 1. Relational Facts\n\n");
@@ -988,5 +999,28 @@ mod tests {
     fn parse_spec_line_reads_facets_lines_and_components() {
         let brief = "summary: 0 error(s)\nspec: 25 facets, 140 lines across 5 components\n";
         assert_eq!(parse_spec_line(brief), Some((25, 140, 5)));
+    }
+
+    #[test]
+    fn parse_check_diags_fails_closed_on_crash_or_invalid_json() {
+        let exit_out = |code: i32, stdout: &[u8], stderr: &[u8]| {
+            let status = Command::new("sh").args(["-c", &format!("exit {code}")]).status().expect("sh status");
+            std::process::Output { status, stdout: stdout.to_vec(), stderr: stderr.to_vec() }
+        };
+        assert!(parse_check_diags(&exit_out(0, br#"{"diags":[]}"#, b""), "check").is_ok());
+        assert!(parse_check_diags(&exit_out(1, br#"{"diags":[{"code":"IrStale"}]}"#, b""), "check").is_ok());
+        assert!(parse_check_diags(&exit_out(2, b"", b"config load failed"), "check").is_err());
+        assert!(parse_check_diags(&exit_out(0, b"not json", b""), "check").is_err());
+        assert!(parse_check_diags(&exit_out(0, br#"{"ok":true}"#, b""), "check").is_err());
+    }
+
+    #[test]
+    fn load_ir_and_bindings_require_dir_fails_on_missing_gold_state() {
+        let missing = std::env::temp_dir().join(format!("skillval-missing-state-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&missing);
+        assert!(load_ir_dir(&missing, true).is_err(), "missing required gold ir dir must fail");
+        assert!(load_bindings_dir(&missing, true).is_err(), "missing required gold bindings dir must fail");
+        assert!(load_ir_dir(&missing, false).expect("optional agent ir dir").is_empty());
+        assert!(load_bindings_dir(&missing, false).expect("optional agent bindings dir").is_empty());
     }
 }

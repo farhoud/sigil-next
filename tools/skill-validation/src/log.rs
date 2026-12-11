@@ -145,7 +145,12 @@ fn parse_claude_event(v: &Value, ty: &str, parsed: &mut ParsedLog, pending_claud
         }
         "result" => {
             parsed.completed = true;
-            parsed.status = v.get("subtype").and_then(Value::as_str).map(String::from);
+            parsed.status = match (v.get("subtype").and_then(Value::as_str), v.get("is_error").and_then(Value::as_bool)) {
+                (Some(s), Some(true)) if s.eq_ignore_ascii_case("success") => Some("error".into()),
+                (Some(s), _) => Some(s.to_string()),
+                (None, Some(true)) => Some("error".into()),
+                (None, _) => None,
+            };
             if let Some(r) = v.get("result").and_then(Value::as_str) {
                 parsed.final_message = r.to_string();
             }

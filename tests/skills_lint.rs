@@ -292,12 +292,20 @@ fn check_code_line(line: &str, surface: &CliSurface, all_flags: &BTreeSet<String
     if tokens.is_empty() {
         return;
     }
-    if tokens.len() == 1 {
-        if let Some(flag) = clean_flag_token(&tokens[0]) {
-            if !all_flags.contains(flag) {
-                errors.push(format!("unknown flag `{flag}`"));
+    if let Some(flag) = clean_flag_token(&tokens[0]) {
+        if !all_flags.contains(flag) {
+            errors.push(format!("unknown flag `{flag}`"));
+        }
+        for tok in &tokens[1..] {
+            if let Some(extra) = clean_flag_token(tok) {
+                if !all_flags.contains(extra) {
+                    errors.push(format!("unknown flag `{extra}`"));
+                }
             }
         }
+        return;
+    }
+    if tokens.len() == 1 {
         return;
     }
 
@@ -336,7 +344,10 @@ fn check_code_line(line: &str, surface: &CliSurface, all_flags: &BTreeSet<String
             while j < tokens.len() && !is_shell_sep(&tokens[j]) {
                 let arg = tokens[j].as_str();
                 if sub == "test" && arg == "--" {
-                    return;
+                    while j < tokens.len() && !is_shell_sep(&tokens[j]) {
+                        j += 1;
+                    }
+                    break;
                 }
                 if let Some(flag) = clean_flag_token(arg) {
                     if !allowed_flags.contains(flag) && !surface.global_flags.contains(flag) {
@@ -636,4 +647,19 @@ fn real_review_skill_passes_lint() {
     let text = std::fs::read_to_string(&path).expect("read skills/sigil-review.md");
     let errs = lint_skill(&text, SkillKind::Review, &surface);
     assert_eq!(errs, Vec::<String>::new(), "skills/sigil-review.md lint failed: {errs:#?}");
+}
+
+#[test]
+fn backticked_flag_with_arg_and_chained_post_test_commands_are_validated() {
+    let surface = parse_cli_surface(&load_main_rs());
+
+    assert_eq!(check_commands("Pass `--report <fmt>:<path>` before `--`.", &surface), Vec::<String>::new());
+
+    let bogus_flag = check_commands("Pass `--bogus-flag <arg>` before `--`.", &surface);
+    assert_eq!(bogus_flag.len(), 1, "unknown flag in multi-token flag span must fail: {bogus_flag:?}");
+    assert!(bogus_flag[0].contains("--bogus-flag"), "error must name --bogus-flag: {bogus_flag:?}");
+
+    let chained = check_commands("Run `sigil test -- cargo test --nocapture && sigil check --bogus`.", &surface);
+    assert_eq!(chained.len(), 1, "chained sigil command after `sigil test --` must be checked: {chained:?}");
+    assert!(chained[0].contains("check") && chained[0].contains("--bogus"), "error must name check and --bogus: {chained:?}");
 }

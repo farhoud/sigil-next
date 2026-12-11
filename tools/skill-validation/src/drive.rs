@@ -1,9 +1,11 @@
 use crate::audit::Stage;
 use crate::log::{parse_log, write_compact_log};
+use crate::score::TempDirGuard;
 use crate::treehash::hash_tree;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Clone)]
 pub struct DriveOpts {
@@ -30,9 +32,12 @@ pub fn run_agent(opts: &DriveOpts) -> Result<Value, String> {
     let abs_run_dir = std::fs::canonicalize(&opts.run_dir).map_err(|e| format!("canonicalize {}: {e}", opts.run_dir.display()))?;
     let abs_sigil_bin = std::fs::canonicalize(&opts.sigil_bin).map_err(|e| format!("canonicalize {}: {e}", opts.sigil_bin.display()))?;
 
-    // Stage `sigil` under `/tmp/skillval-bin/` so `agy --sandbox` executes it without exposing the repo root.
-    let stage_bin_dir = std::env::temp_dir().join("skillval-bin");
-    std::fs::create_dir_all(&stage_bin_dir).map_err(|e| format!("create {}: {e}", stage_bin_dir.display()))?;
+    // Stage `sigil` under a per-invocation temp dir so `agy --sandbox` executes it
+    // without exposing the repo root or racing against concurrent `skillval` runs.
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let stage_bin_guard = TempDirGuard(std::env::temp_dir().join(format!("skillval-bin-{}-{nanos}", std::process::id())));
+    let stage_bin_dir = &stage_bin_guard.0;
+    std::fs::create_dir_all(stage_bin_dir).map_err(|e| format!("create {}: {e}", stage_bin_dir.display()))?;
     let staged_sigil = stage_bin_dir.join("sigil");
     std::fs::copy(&abs_sigil_bin, &staged_sigil).map_err(|e| format!("stage {} -> {}: {e}", abs_sigil_bin.display(), staged_sigil.display()))?;
 

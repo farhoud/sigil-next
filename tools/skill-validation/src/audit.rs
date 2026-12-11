@@ -151,34 +151,37 @@ fn is_sync_pack_cmd(cmd: &str) -> bool {
     cmd.contains("sigil") && cmd.contains("sync") && cmd.contains("--pack")
 }
 
-fn extract_rejected_entries(output: &str) -> Vec<(String, String)> {
-    // Tool output may wrap the JSON object with command status or `STDOUT: ` prefixes.
+fn extract_apply_outcomes(output: &str) -> (usize, Vec<(String, String)>) {
+    // Tool output may wrap JSON objects with command status or `STDOUT: ` prefixes,
+    // chain multiple apply calls, or emit plain-text `error: apply input: ...` on invalid JSON.
+    let mut responses = 0usize;
+    let mut entries = Vec::new();
     for line in output.lines() {
-        let Some(brace) = line.find('{') else {
-            continue;
-        };
-        let slice = line[brace..].trim();
-        if let Ok(v) = serde_json::from_str::<Value>(slice)
-            && let Some(arr) = v.get("rejected").and_then(Value::as_array)
-        {
-            let mut entries = Vec::new();
-            for item in arr {
-                if let Some(pair) = item.as_array()
-                    && pair.len() >= 2
-                {
-                    let h = pair[0].as_str().unwrap_or("?").to_string();
-                    let r = pair[1].as_str().unwrap_or("").to_string();
-                    entries.push((h, r));
+        if let Some(brace) = line.find('{') {
+            let slice = line[brace..].trim();
+            if let Ok(v) = serde_json::from_str::<Value>(slice)
+                && let Some(arr) = v.get("rejected").and_then(Value::as_array)
+                && (v.get("committed").is_some() || v.get("PackStale").is_some())
+            {
+                responses += 1;
+                for item in arr {
+                    if let Some(pair) = item.as_array()
+                        && pair.len() >= 2
+                    {
+                        let h = pair[0].as_str().unwrap_or("?").to_string();
+                        let r = pair[1].as_str().unwrap_or("").to_string();
+                        entries.push((h, r));
+                    }
                 }
+                continue;
             }
-            return entries;
+        }
+        if let Some(pos) = line.find("apply input:") {
+            responses += 1;
+            entries.push(("apply".to_string(), line[pos..].trim().to_string()));
         }
     }
-    Vec::new()
-}
-
-fn output_has_apply_json(output: Option<&str>) -> bool {
-    output.is_some_and(|out| out.contains("\"PackStale\"") && out.contains("\"committed\"") && out.contains("\"rejected\""))
+    (responses, entries)
 }
 
 fn classify_rejection(counts: &mut RejectionCounts, handle: String, reason: String) {
@@ -188,25 +191,7 @@ fn classify_rejection(counts: &mut RejectionCounts, handle: String, reason: Stri
         counts.dangling_ref += 1;
     } else if reason.starts_with("FactsHollowed:") {
         counts.facts_hollowed += 1;
-    } else if reason.starts_with("malformed row:")
-        || reason.starts_with("facts:")
-        || reason.starts_with("apply input:")
-        || reason.contains("required")
-        || reason.contains("closed enum")
-        || reason.contains("bare `facts: []`")
-        || reason.contains("both facts and")
-        || reason.contains("unsupported new binding")
-        || reason.contains("must satisfy")
-        || reason.contains("must be")
-        || reason.contains("empty `")
-        || reason.contains("not among the pack")
-        || reason.contains("symbol not found")
-        || reason.contains("owns no Tag")
-        || reason.contains("unknown component")
-        || reason.contains("UnknownHandle")
-        || reason.contains("Tag target")
-        || reason.contains("needs a Tag")
-    {
+    } else if reason.starts_with("malformed row:") || reason.starts_with("facts:") || reason.starts_with("apply input:") {
         counts.malformed_state_row += 1;
     } else {
         counts.other += 1;
@@ -221,12 +206,11 @@ fn audit_shell_call(step: usize, cmd: &str, output: Option<&str>, rep: &mut Audi
     if contains_sigil_answer(cmd) {
         rep.violations.push(format!("step {step}: forbidden `sigil answer` invocation: {cmd}"));
     }
-    if is_sync_apply_cmd(cmd) || output_has_apply_json(output) {
-        rep.apply_rounds += 1;
-        if let Some(out) = output {
-            for (h, r) in extract_rejected_entries(out) {
-                classify_rejection(&mut rep.rejections, h, r);
-            }
+    let (apply_responses, rejected_entries) = output.map(extract_apply_outcomes).unwrap_or((0, Vec::new()));
+    if is_sync_apply_cmd(cmd) || apply_responses > 0 {
+        rep.apply_rounds += apply_responses.max(1);
+        for (h, r) in rejected_entries {
+            classify_rejection(&mut rep.rejections, h, r);
         }
     }
     if is_sync_pack_cmd(cmd) {
@@ -250,8 +234,9 @@ pub fn audit_log(stage: Stage, log: &ParsedLog) -> AuditReport {
 
     if !log.completed {
         rep.violations.push("incomplete run: log ended without a terminal result event".into());
-    } else if log.status.as_deref().is_some_and(|s| s.eq_ignore_ascii_case("error")) {
-        rep.violations.push("incomplete run: terminal result reported ERROR status".into());
+    } else if !log.status.as_deref().is_some_and(|s| s.eq_ignore_ascii_case("success")) {
+        let observed = log.status.as_deref().unwrap_or("<missing>");
+        rep.violations.push(format!("incomplete run: terminal result reported non-success status `{observed}`"));
     }
 
     for sk in &log.init.skills {
@@ -287,6 +272,9 @@ pub fn audit_log(stage: Stage, log: &ParsedLog) -> AuditReport {
         }
         if rep.rejections.malformed_state_row > 0 {
             rep.violations.push(format!("MalformedStateRow rejections across apply rounds: {}", rep.rejections.malformed_state_row));
+        }
+        if rep.rejections.other > 0 {
+            rep.violations.push(format!("other apply rejections across apply rounds: {}", rep.rejections.other));
         }
     }
 
@@ -425,5 +413,36 @@ mod tests {
         assert_eq!(rep.apply_rounds, 1);
         assert_eq!(rep.rejections.fabricated_target, 1);
         assert!(!rep.passed());
+    }
+
+    #[test]
+    fn plain_text_apply_input_error_and_chained_applies_are_counted_and_rejected() {
+        let log = parse_log(concat!(
+            "{\"event\":\"init\",\"init\":{\"model\":\"m\",\"tools\":[]}}\n",
+            "{\"event\":\"step_update\",\"step_update\":{\"state\":\"DONE\",\"step_type\":\"tool\",\"tool_name\":\"run_command\",\"tool_info\":{\"name\":\"run_command\",\"parameters\":{\"CommandLine\":\"printf 'bad' | sigil sync --apply - && printf '{}' | sigil sync --apply - && printf '{}' | sigil sync --apply -\"},\"output\":\"error: apply input: expected value at line 1\\n{\\\"PackStale\\\":[],\\\"committed\\\":[],\\\"rejected\\\":[],\\\"retry\\\":[]}\\n{\\\"PackStale\\\":[],\\\"committed\\\":[],\\\"rejected\\\":[[\\\"f2\\\",\\\"symbol vanished\\\"]],\\\"retry\\\":[]}\\n\"}}}\n",
+            "{\"event\":\"step_update\",\"step_update\":{\"state\":\"DONE\",\"step_type\":\"tool\",\"tool_name\":\"run_command\",\"tool_info\":{\"name\":\"run_command\",\"parameters\":{\"CommandLine\":\"sigil sync --pack\"},\"output\":\"sigil sync pack 00 | this pack: 0 handles\\nDONE\\n\"}}}\n",
+            "{\"event\":\"result\",\"result\":{\"status\":\"SUCCESS\",\"response\":\"ok\"}}\n"
+        ));
+        let rep = audit_log(Stage::Stage2, &log);
+        assert_eq!(rep.apply_rounds, 3, "must count plain-text apply input error + both JSON apply lines");
+        assert_eq!(rep.rejections.malformed_state_row, 1, "plain-text apply input error counts as malformed");
+        assert_eq!(rep.rejections.other, 1, "second apply JSON line rejection must not be dropped");
+        assert!(!rep.passed(), "both malformed_state_row and other rejections must fail Stage 2");
+        assert!(rep.violations.iter().any(|v| v.contains("other apply rejections")));
+    }
+
+    #[test]
+    fn non_success_terminal_statuses_fail_audit() {
+        for (label, line) in [
+            ("agy TIMEOUT", "{\"event\":\"result\",\"result\":{\"status\":\"TIMEOUT\",\"response\":\"\"}}"),
+            ("claude error_max_turns", "{\"type\":\"result\",\"subtype\":\"error_max_turns\",\"result\":\"\"}"),
+            ("claude is_error", "{\"type\":\"result\",\"is_error\":true,\"result\":\"boom\"}"),
+            ("missing status", "{\"event\":\"result\",\"result\":{\"response\":\"ok\"}}"),
+        ] {
+            let log = parse_log(&format!("{{\"event\":\"init\",\"init\":{{\"model\":\"m\",\"tools\":[]}}}}\n{line}\n"));
+            let rep = audit_log(Stage::Stage1, &log);
+            assert!(!rep.passed(), "{label} must fail audit: {rep:?}");
+            assert!(rep.violations.iter().any(|v| v.contains("non-success status")), "{label}: {:?}", rep.violations);
+        }
     }
 }
