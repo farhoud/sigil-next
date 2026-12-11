@@ -591,8 +591,11 @@ pub fn score_stage1_cli(run_dir: &Path, fixture_dir: &Path, sigil_bin: &Path, lo
     let fmt_out = Command::new(sigil_bin).args(["fmt", "--check", "--root"]).arg(run_dir).output().map_err(|e| format!("run sigil fmt: {e}"))?;
     let fmt_ok = fmt_out.status.success();
 
-    let chk_out =
-        Command::new(sigil_bin).args(["check", "--design-only", "--json", "--root"]).arg(run_dir).output().map_err(|e| format!("run sigil check: {e}"))?;
+    let chk_out = Command::new(sigil_bin)
+        .args(["check", "--design-only", "--json", "--no-cache", "--root"])
+        .arg(run_dir)
+        .output()
+        .map_err(|e| format!("run sigil check: {e}"))?;
     let chk_val: Value = serde_json::from_slice(&chk_out.stdout).unwrap_or(Value::Null);
     let non_stale_errs: Vec<Value> = chk_val["diags"]
         .as_array()
@@ -602,8 +605,10 @@ pub fn score_stage1_cli(run_dir: &Path, fixture_dir: &Path, sigil_bin: &Path, lo
         .filter(|d| d["sev"].as_str() == Some("Err") && d["code"].as_str() != Some("IrStale"))
         .collect();
 
-    let agent_brief = Command::new(sigil_bin).args(["brief", "--root"]).arg(run_dir).output().map_err(|e| format!("run sigil brief on run: {e}"))?;
-    let gold_brief = Command::new(sigil_bin).args(["brief", "--root"]).arg(fixture_dir).output().map_err(|e| format!("run sigil brief on fixture: {e}"))?;
+    let agent_brief =
+        Command::new(sigil_bin).args(["brief", "--no-cache", "--root"]).arg(run_dir).output().map_err(|e| format!("run sigil brief on run: {e}"))?;
+    let gold_brief =
+        Command::new(sigil_bin).args(["brief", "--no-cache", "--root"]).arg(fixture_dir).output().map_err(|e| format!("run sigil brief on fixture: {e}"))?;
 
     let agent_spec = parse_spec_line(&String::from_utf8_lossy(&agent_brief.stdout));
     let gold_spec = parse_spec_line(&String::from_utf8_lossy(&gold_brief.stdout));
