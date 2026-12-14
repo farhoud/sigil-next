@@ -185,12 +185,14 @@ pub struct Weakening {
     pub files: Option<FilesNarrowed>,
 }
 
-/// Compare the current workspace with the base. Components in `skip` (ingest errors that already block) get no component
-/// weakening; removed components, `ratchet.lock` growth and narrowed global files never depend on `skip`.
+/// Compare the current workspace with the base. Components in `skip` (ingest errors that already block) skip fact-based
+/// drop/widening checks (avoiding duplicate IR findings), but config loosening, scope theft and new `Waives` still report
+/// so an ingest error cannot mask a simultaneous config downgrade. Removed components, `ratchet.lock` growth and narrowed
+/// global files never depend on `skip`.
 pub fn compute(now: &Now, base: &Base, skip: &BTreeSet<String>) -> Weakening {
     let mut out = Weakening::default();
-    for c in now.comps.iter().filter(|c| !skip.contains(*c) && base_comp_rows(&base.rows, c).next().is_some()) {
-        let w = comp_weakening(now, base, c);
+    for c in now.comps.iter().filter(|c| base_comp_rows(&base.rows, c).next().is_some()) {
+        let w = comp_weakening(now, base, c, skip.contains(c));
         if !w.is_empty() {
             out.comps.insert(c.clone(), w);
         }
@@ -231,15 +233,17 @@ pub fn compute(now: &Now, base: &Base, skip: &BTreeSet<String>) -> Weakening {
     out
 }
 
-fn comp_weakening(now: &Now, base: &Base, comp: &str) -> CompWeakening {
-    let (old, cur) = (base_facts(&base.rows, comp), now.facts.get(comp).cloned().unwrap_or_default());
+fn comp_weakening(now: &Now, base: &Base, comp: &str, skip_facts: bool) -> CompWeakening {
     let mut w = CompWeakening::default();
-    let (lost, identity) = (lost_facts(&old, &cur), identity_losses(&old, &cur));
-    if cur.len() < old.len() || !identity.is_empty() {
-        w.idents.extend(dropped_idents(&old, &cur));
-        w.dropped = Some(Dropped { old: old.len(), cur: cur.len(), lost, identity });
+    if !skip_facts {
+        let (old, cur) = (base_facts(&base.rows, comp), now.facts.get(comp).cloned().unwrap_or_default());
+        let (lost, identity) = (lost_facts(&old, &cur), identity_losses(&old, &cur));
+        if cur.len() < old.len() || !identity.is_empty() {
+            w.idents.extend(dropped_idents(&old, &cur));
+            w.dropped = Some(Dropped { old: old.len(), cur: cur.len(), lost, identity });
+        }
+        widened(&old, &cur, &mut w);
     }
-    widened(&old, &cur, &mut w);
     if let Some(bc) = &base.config {
         config_changes(bc.comps.get(comp), now.cfg.comps.get(comp), comp, &mut w);
         reassigned_files(now, bc, comp, &mut w);
@@ -729,6 +733,21 @@ mod tests {
         assert!(compute(&now(&["Other"]), &b, &BTreeSet::new()).comps.is_empty(), "no base IR row");
         let skip: BTreeSet<String> = ["Rooms".to_string()].into();
         assert!(compute(&now(&["Rooms"]), &b, &skip).comps.is_empty(), "an ingest error already blocks it");
+    }
+
+    #[test]
+    fn skip_skips_fact_drops_but_still_reports_config_and_waive_weakening() {
+        let base_cfg = config(&[("Rooms", cfg(Strict::On, false, &["src/rooms/**"], &[], &[]))], &["**/*.sigil"], &[]);
+        let weak_cfg = config(&[("Rooms", cfg(Strict::Off, false, &["src/rooms/**"], &[], &[]))], &["**/*.sigil"], &[]);
+        let b = base_of(&[dep("A"), forbids("B")], Some(base_cfg));
+        let ratchet = BTreeMap::new();
+        let bindings = [waive("src/rooms/a.ts::f")];
+        let now = Now { comps: [comp("Rooms")].into(), facts: BTreeMap::new(), bindings: &bindings, ratchet: &ratchet, cfg: &weak_cfg, code_files: vec![] };
+        let skip: BTreeSet<String> = [comp("Rooms")].into();
+        let w = compute(&now, &b, &skip).comps.remove("Rooms").expect("config + waive weakening must still report");
+        assert!(w.dropped.is_none(), "fact drops stay skipped for an ingest-errored component: {w:?}");
+        assert_eq!(w.config, [ConfigChange { key: "strict", detail: "strict true→false".into() }]);
+        assert_eq!(w.waives, [("src/rooms/a.ts::f".into(), "g".into())]);
     }
 
     #[test]

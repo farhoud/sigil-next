@@ -121,3 +121,30 @@ fn two_concurrent_inits_leave_one_valid_config_and_one_exit_2() {
     assert_eq!(codes, [0, 2]);
     assert!(Config::load(&ws.root).is_ok());
 }
+
+#[test]
+fn cli_help_exits_zero_and_test_passthrough_keeps_wrapped_help() {
+    let bin = env!("CARGO_BIN_EXE_sigil");
+    for flag in ["--help", "-h"] {
+        let out = Command::new(bin).arg(flag).output().unwrap();
+        assert_eq!(out.status.code(), Some(0), "sigil {flag}: {out:?}");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(stdout.contains("usage: sigil <init|"), "{stdout}");
+    }
+    for sub in ["init", "map", "ratchet", "check", "sync", "answer", "brief", "waive", "fmt", "test"] {
+        for flag in ["--help", "-h"] {
+            let out = Command::new(bin).args([sub, flag]).output().unwrap();
+            assert_eq!(out.status.code(), Some(0), "sigil {sub} {flag}: {out:?}");
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(stdout.starts_with(&format!("usage: sigil {sub}")), "{stdout}");
+        }
+    }
+    let bad = Command::new(bin).args(["bogus", "--help"]).output().unwrap();
+    assert_eq!(bad.status.code(), Some(2));
+    // `sigil test -- --help` must not intercept `--help` as sigil's own help.
+    let ws = dir("help-passthrough");
+    assert_eq!(init(&ws).0, 0);
+    let pass = Command::new(bin).args(["test", "--root"]).arg(&ws.root).args(["--", "echo", "--help"]).output().unwrap();
+    let stdout = String::from_utf8_lossy(&pass.stdout);
+    assert!(!stdout.starts_with("usage: sigil test"), "wrapped --help must pass through: {stdout}");
+}

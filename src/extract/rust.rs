@@ -291,23 +291,20 @@ impl Cx<'_> {
                     }
                 }
                 if !(gated || a.test) {
-                    self.scan_uses(item, chain);
+                    self.scan_body(item, chain);
                 }
             }
             "struct_item" | "enum_item" | "trait_item" | "type_item" | "union_item" | "const_item" | "static_item" => {
                 if let (false, Some(n)) = (gated, item.child_by_field_name("name")) {
                     self.define(qualified(chain, text(n, src)), n, item, is_exported(item, src));
                 }
-                if item.kind() == "trait_item" && !gated {
-                    self.scan_uses(item, chain);
+                if !gated {
+                    self.scan_body(item, chain);
                 }
             }
             "impl_item" => {
                 if !gated {
                     self.impl_item(item, chain);
-                }
-                if !gated {
-                    self.scan_uses(item, chain);
                 }
             }
             "mod_item" => {
@@ -343,6 +340,18 @@ impl Cx<'_> {
             _ => (ty, false),
         };
         let Some(body) = item.child_by_field_name("body") else { return };
+        // Scan header types/bounds (`trait`, `type`, `type_parameters`, `where_clause`) for inline qualified paths.
+        for field in ["type_parameters", "trait", "type"] {
+            if let Some(f) = item.child_by_field_name(field) {
+                self.scan_body(f, chain);
+            }
+        }
+        let mut hc = item.walk();
+        for ch in item.children(&mut hc) {
+            if ch.kind() == "where_clause" {
+                self.scan_body(ch, chain);
+            }
+        }
         let mut c = body.walk();
         let kids: Vec<Node> = body.children(&mut c).collect();
         let mut attrs: Vec<Node> = vec![];
@@ -353,28 +362,52 @@ impl Cx<'_> {
                 kind => {
                     let a = read_attrs(&attrs, src);
                     attrs.clear();
-                    if kind != "function_item" || a.cfg_test || a.test {
+                    if a.cfg_test || a.test {
                         continue;
                     }
-                    if let Some(n) = m.child_by_field_name("name") {
-                        let exported = if tr.is_some() { trait_exported } else { is_exported(m, src) };
-                        self.define(qualified(chain, &format!("{base}::{}", text(n, src))), n, m, exported);
+                    if kind == "function_item" {
+                        if let Some(n) = m.child_by_field_name("name") {
+                            let exported = if tr.is_some() { trait_exported } else { is_exported(m, src) };
+                            self.define(qualified(chain, &format!("{base}::{}", text(n, src))), n, m, exported);
+                        }
                     }
+                    self.scan_body(m, chain);
                 }
             }
         }
     }
 
-    /// `use` declarations nested inside function bodies (and trait or impl bodies) still count as imports.
-    fn scan_uses(&mut self, n: Node, chain: &[String]) {
+    /// Scan an item body for nested `use` declarations and inline `crate::` / `super::` / `self::` qualified paths
+    /// (expressions and type annotations), skipping visibility modifiers (`pub(in crate::a)`) and attributes.
+    fn scan_body(&mut self, n: Node, chain: &[String]) {
+        match n.kind() {
+            "visibility_modifier" | "attribute_item" | "inner_attribute_item" | "line_comment" | "block_comment" => return,
+            "use_declaration" => {
+                self.use_decl(n, chain);
+                return;
+            }
+            "scoped_identifier" | "scoped_type_identifier" => {
+                let mut segs = vec![];
+                let mut extra = vec![];
+                qualified_path_parts(n, self.src, &mut segs, &mut extra);
+                if segs.len() >= 2 && matches!(segs[0].as_str(), "crate" | "super" | "self") {
+                    let spec = super::scope_spec(chain, &segs.join("::"));
+                    if !self.ff.imports.iter().any(|i| !i.star && i.spec == spec) {
+                        let last = segs.last().cloned().unwrap_or_default();
+                        self.ff.imports.push(Imp { spec, names: vec![last], ..Default::default() });
+                    }
+                }
+                for e in extra {
+                    self.scan_body(e, chain);
+                }
+                return;
+            }
+            _ => {}
+        }
         let mut c = n.walk();
         let kids: Vec<Node> = n.children(&mut c).collect();
         for k in kids {
-            if k.kind() == "use_declaration" {
-                self.use_decl(k, chain);
-            } else {
-                self.scan_uses(k, chain);
-            }
+            self.scan_body(k, chain);
         }
     }
 
@@ -403,6 +436,23 @@ impl Cx<'_> {
                 self.ff.reexports.push((qualified(chain, &alias), last, spec));
             }
         }
+    }
+}
+
+fn qualified_path_parts<'a>(n: Node<'a>, src: &str, segs: &mut Vec<String>, extra: &mut Vec<Node<'a>>) {
+    match n.kind() {
+        "scoped_identifier" | "scoped_type_identifier" => {
+            if let Some(p) = n.child_by_field_name("path") {
+                qualified_path_parts(p, src, segs, extra);
+            }
+            if let Some(name) = n.child_by_field_name("name") {
+                segs.push(text(name, src).to_string());
+            }
+        }
+        "crate" | "super" | "self" | "identifier" | "type_identifier" => {
+            segs.push(text(n, src).to_string());
+        }
+        _ => extra.push(n),
     }
 }
 
@@ -608,6 +658,64 @@ mod tests {
         let c = ex("a.rs", "fn renamed() { let x = 1; }\n");
         assert_eq!(a.defs[0].h, c.defs[0].h);
         assert_ne!(a.hash, c.hash);
+    }
+
+    #[test]
+    fn inline_qualified_paths_extract_intra_crate_imports_and_skip_tests_and_vis() {
+        let src = "\
+pub(in crate::vis_only) struct S { pub f: crate::alpha::A }
+impl crate::beta::Tr for S where S: crate::gamma::Bound {
+    fn m(_: Result<crate::delta::D, std::io::Error>) {
+        let _ = crate::eps::run::<crate::zeta::Z>();
+        let _ = super::peer::call();
+        let _ = self::sub::local();
+        let _ = crate::eps::run(); // duplicate path deduplicated
+        let _ = String::from(\"x\");
+        let _ = std::fs::read(\"y\");
+        let _ = Self::helper();
+    }
+    #[cfg(test)]
+    fn test_method() { let _ = crate::secret::TestOnly; }
+}
+mod inner {
+    fn g() { let _ = super::sibling::f(); let _ = crate::x::Y; }
+}
+#[cfg(test)]
+mod tests {
+    fn t() { let _ = crate::test_only::T; }
+}
+#[test]
+fn top_test() { let _ = crate::top_test_only::U; }
+";
+        let ff = ex("src/a.rs", src);
+        let specs: Vec<&str> = ff.imports.iter().map(|i| i.spec.as_str()).collect();
+        for expected in [
+            "crate::alpha::A",
+            "crate::beta::Tr",
+            "crate::gamma::Bound",
+            "crate::delta::D",
+            "crate::eps::run",
+            "crate::zeta::Z",
+            "super::peer::call",
+            "self::sub::local",
+            "in:inner;super::sibling::f",
+            "in:inner;crate::x::Y",
+        ] {
+            assert!(specs.contains(&expected), "missing {expected} in {specs:?}");
+        }
+        assert_eq!(specs.iter().filter(|s| **s == "crate::eps::run").count(), 1, "deduplicated: {specs:?}");
+        for forbidden in [
+            "crate::vis_only",
+            "crate::secret::TestOnly",
+            "crate::test_only::T",
+            "crate::top_test_only::U",
+            "std::io::Error",
+            "std::fs::read",
+            "String::from",
+            "Self::helper",
+        ] {
+            assert!(!specs.iter().any(|s| s.contains(forbidden)), "unexpected {forbidden} in {specs:?}");
+        }
     }
 
     #[test]

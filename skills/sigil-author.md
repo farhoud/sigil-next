@@ -37,7 +37,7 @@ Targets `T`: `{"Comp":"C"}` | `{"Path":"p"}` | `{"Pkg":"p"}`. Protected `P`: `{"
 - `{"Rule":{"id":"r_slug","tag":"t","summary":"concise testable invariant"}}`
 
 ## 4. Fact Rules (Zero Rejections, High Precision, Zero Bloat)
-- `Tag` targets are legal ONLY in `Imports` (and `Imports` accepts ONLY `Tag`). Vocabulary mentions and `tags=[...]` are NOT `Imports` or `Depends`; emit `Imports` ONLY when prose states a component imports or calls another component's named entry.
+- `Tag` targets are legal ONLY in `Imports` (and `Imports` accepts ONLY `Tag`). Vocabulary mentions, `interface` descriptions, and `tags=[...]` are NOT `Imports` or `Depends`; emit `Imports` ONLY when a `constraints` facet explicitly states a component imports another component's named entry.
 - For compound boundaries (`A and B`, `X or Y`), emit one fact per subject/target pair — never drop the second one.
 - Every `Comp` must be an exact declared component name. `Pkg` and `Path` targets must appear verbatim in that facet's own prose, fence, or `@import` lines (sibling facets never count); never fabricate targets.
 - Emit `Rule` ONLY for a concrete, verifiable invariant a unit test can assert — never for quality wishes, background prose, illustrative cases, or boundaries already captured by relational facts.

@@ -65,15 +65,47 @@ fn die(m: &str) -> ! {
     exit(2)
 }
 
+fn subcmd_help(cmd: &str) -> Option<&'static str> {
+    Some(match cmd {
+        "init" => "usage: sigil init [--from-map] [--root <dir>] [--no-cache]",
+        "map" => "usage: sigil map [path] [--root <dir>] [--no-cache]",
+        "ratchet" => "usage: sigil ratchet <Comp> --scope <glob> [--tighten] | sigil ratchet --from-map [--root <dir>] [--no-cache]",
+        "check" => "usage: sigil check [--design-only] [--strict] [--gate] [--base <dir-or-ref>] [--component <Comp>] [--json] [--root <dir>] [--no-cache]",
+        "sync" => "usage: sigil sync --pack [--component <Comp>] | sigil sync --apply <file|-> [--root <dir>] [--no-cache]",
+        "answer" => "usage: sigil answer <Comp> <challenge> --kind DEFENDED|FIXED|ACCEPTED-RISK|REFUTED [--text <why>] [--base <dir-or-ref>] [--root <dir>]",
+        "brief" => "usage: sigil brief [--component <Comp>] [--files <a,b>] [--base <dir-or-ref> | --git-diff <range>] [--blast] [--root <dir>] [--no-cache]",
+        "waive" => "usage: sigil waive <Comp> <file::symbol> --group <decisions-group> [--root <dir>] [--no-cache]",
+        "fmt" => "usage: sigil fmt [paths...] [--check] [--format text|json] [--root <dir>]",
+        "test" => "usage: sigil test [--report <fmt>:<path>] -- <cmd...> | sigil test --ingest <fmt>:<path> [--root <dir>] [--no-cache]",
+        _ => return None,
+    })
+}
+
+fn print_top_help() -> ! {
+    println!("usage: sigil <init|map|ratchet|check|sync|answer|brief|waive|fmt|test> [options]");
+    println!("global options: --root <dir>, --no-cache, --help (-h)");
+    println!("run `sigil <command> --help` for per-command usage.");
+    exit(0);
+}
+
 fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let Some(cmd) = argv.first().cloned() else { die("usage: sigil <init|map|ratchet|check|sync|answer|brief|waive|fmt|test> ...") };
+    if matches!(cmd.as_str(), "--help" | "-h") {
+        print_top_help();
+    }
     // `sigil test` takes the wrapped command after the first `--`: its own flags are never read as sigil's.
     let (own, wrapped) = match argv.iter().position(|x| x == "--") {
         Some(i) if cmd == "test" => (&argv[1..i], Some(argv[i + 1..].to_vec())),
         _ => (&argv[1..], None),
     };
     let a = Args(own.to_vec());
+    if a.flag("--help") || a.flag("-h") {
+        if let Some(usage) = subcmd_help(&cmd) {
+            println!("{usage}");
+            exit(0);
+        }
+    }
     let root = PathBuf::from(a.val("--root").unwrap_or_else(|| ".".into()));
     // `--no-cache` skips both reading and writing `.sigil/cache/ast.json` (it is the only cache control besides deleting it).
     let opts = LoadOpts { cache: if a.flag("--no-cache") { CacheMode::Off } else { CacheMode::ReadWrite }, ..LoadOpts::default() };

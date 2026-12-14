@@ -110,6 +110,26 @@ fn plant_extraction_importing_verification_is_a_forbidden_dependency_and_a_cycle
 }
 
 #[test]
+fn plant_inline_crate_path_without_use_is_caught_as_forbidden_dependency() {
+    let ws = selfhost_copy("plant-inline-forbids");
+    let mut t = ws.read("src/extract/mod.rs");
+    t.push_str("\n#[allow(dead_code)]\nfn inline_leak(_: crate::kernel::World) {}\n");
+    ws.write("src/extract/mod.rs", &t);
+    let c = ws.check(&["--strict"]);
+    assert_ne!(c.code, 0);
+    let forbidden = c.of("ForbiddenDependency");
+    assert!(
+        forbidden.iter().any(|(sev, at, msg)| sev == "Err" && at == "Extraction" && msg.contains("src/kernel.rs")),
+        "inline crate::kernel::World without `use` must trigger ForbiddenDependency: {forbidden:?}"
+    );
+    let cycles = c.of("DependencyCycle");
+    assert!(
+        cycles.iter().any(|(sev, at, _)| sev == "Err" && at.contains("Extraction") && at.contains("Verification")),
+        "inline crate::kernel::World without `use` must trigger DependencyCycle: {cycles:?}"
+    );
+}
+
+#[test]
 fn plant_frontend_importing_extraction_is_caught_by_the_acyclic_claim_alone() {
     let ws = selfhost_copy("plant-cycle");
     prepend(&ws, "src/design.rs", "use crate::extract::FileFacts;");

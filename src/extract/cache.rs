@@ -3,7 +3,7 @@
 //! file, another schema or extractor version, or an unwritable directory is a cold parse, never an error or output.
 //!
 //! This module reads and writes `ast.json` and `.gitignore` only; it never lists the directory, so `proofs.json`,
-//! `packs/` and `.write.lock` are out of reach by construction (R13). Writes are `store::write_atomic` without the
+//! `packs/` and `.write.lock` are out of reach by construction (R13). Writes are atomic temp-file renames without the
 //! workspace lock: the last writer wins and a reader sees a complete old or new file.
 use super::{extractor_for, extractor_version, Extractor, FileFacts};
 use serde::{Deserialize, Serialize};
@@ -86,10 +86,23 @@ fn read(root: &Path) -> BTreeMap<String, Entry> {
     }
 }
 
+fn write_atomic(p: &Path, bytes: impl AsRef<[u8]>) -> std::io::Result<()> {
+    if let Some(dir) = p.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let tmp = p.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
+    let res = std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, p));
+    if res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    res
+}
+
 fn write(root: &Path, files: BTreeMap<String, Entry>) -> bool {
     let file = CacheFile { schema_version: SCHEMA_VERSION, extractor_version: extractor_version().to_string(), files };
     let Ok(bytes) = serde_json::to_vec(&file) else { return false };
-    if crate::store::write_atomic(&root.join(CACHE_FILE), bytes).is_err() {
+    if write_atomic(&root.join(CACHE_FILE), bytes).is_err() {
         return false;
     }
     write_ignore(root);
@@ -101,7 +114,7 @@ fn write(root: &Path, files: BTreeMap<String, Entry>) -> bool {
 pub(crate) fn write_ignore(root: &Path) {
     let ignore = root.join(IGNORE_FILE);
     if std::fs::read_to_string(&ignore).ok().as_deref() != Some("*\n") {
-        let _ = crate::store::write_atomic(&ignore, "*\n");
+        let _ = write_atomic(&ignore, "*\n");
     }
 }
 
