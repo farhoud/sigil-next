@@ -1,0 +1,4 @@
+{"kind":"Implements","comp":"SigilCore","tag":"discover workspace","sym":"crates/sigil-core/src/language/discovery.rs::discover_workspace","h":"3c5827dd"}
+{"kind":"Implements","comp":"SigilCore","tag":"format text","sym":"crates/sigil-core/src/language/format.rs::format_text","h":"91588a47"}
+{"kind":"Implements","comp":"SigilCore","tag":"parse document","sym":"crates/sigil-core/src/language/parse.rs::parse_document","h":"0d564022"}
+{"kind":"Implements","comp":"SigilCore","tag":"read config","sym":"crates/sigil-core/src/language/config.rs::read_config_bytes","h":"2b77b905"}

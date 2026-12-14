@@ -1,18 +1,85 @@
 component Extraction {
   goal {
-    Turns source files into neutral facts and resolves imports per language.
+    Extraction turns source files in TypeScript, JavaScript, Rust and Python into
+    one language neutral set of facts, and resolves imports to workspace files, so
+    nothing above ever needs a parser.
+  }
+
+  state {
+    *File facts* are what one file yields: its definitions with a normalized syntax
+    hash and the identifiers each mentions, its exports, raw runtime imports with
+    bound names, re-exports, declared tests with title paths, module declarations,
+    and a hash of the source.
+
+    The *syntax cache* is a file under the sigil cache folder keyed by path. Each
+    entry stores size, modification time, the time it was indexed and the raw
+    facts, and the file carries a schema and extractor version. It stores nothing
+    resolved, so config edits reparse nothing.
+
+    The *resolver table* maps every importing file and raw specifier to a workspace
+    file with the symbol it names, an external package, a local import that matched
+    nothing, or ignored.
+  }
+
+  logic {
+    *Two stage extraction*: stage one parses each claimed file with its language
+    extractor, which reads only that file; stage two builds one resolver per
+    language from the file list, the config files of each ecosystem and the raw
+    facts, then resolves every specifier once.
+
+    *Cache validation* trusts an entry only when size and modification time match
+    and the file was not modified within two seconds of being indexed; that racily
+    clean guard means an edit inside one timestamp tick is reparsed. Entries for
+    deleted files are pruned, and a corrupt file or a version change is a cold
+    parse, never an error.
+
+    *Import resolution* is per ecosystem: path mappings and package entries for
+    TypeScript, crate and module trees for Rust, packages and relative dots for
+    Python. Rust and Python resolvers also name each file's test support files and
+    map runner output names to files.
   }
 
   constraints {
-    *extraction direction* Extraction never depends on Verification, Commands or
-    Cli.
+    Extraction never depends on Verification, Commands or Cli.
+    *extraction direction*
 
-    *neutral facts* Consumers of extraction read only neutral facts and the
-    resolver table, never a language module or the parser.
+    Consumers read only neutral facts and the resolver table, never a language
+    module or the parser. *neutral facts boundary*
+
+    A cache failure is never visible: reads and writes fail silently and fall back
+    to parsing. *silent cache*
+  }
+
+  cases {
+    A relative or aliased specifier that matches no file is counted as an
+    *unresolved local* import and shown, but never becomes a graph edge; builtins
+    and assets are ignored silently.
   }
 
   interface {
-    *fact surface* Extraction offers neutral facts and resolved imports to the
-    layers above it.
+    Extraction exposes *load code*: given a root and a file list it returns facts
+    per file plus statistics of what was parsed or served from cache. Options
+    choose read write or off. It never fails.
+
+    Extraction exposes *build resolvers*: given the root, files and facts it
+    returns the per language resolvers that fill the resolver table. Callers ask
+    only the table, never a language resolver.
+
+    Extraction exposes *scope spec helpers* that encode and decode the module chain
+    carried inside a Rust import specifier; only an extractor and its own resolver
+    may use them.
+
+    Extraction exposes *test ids* of a file: each is the file path plus the title
+    path joined by that language's joiner, which is exactly the form a test binding
+    must use.
+  }
+
+  decisions {
+    Facts are cached raw and resolution is rerun every time, because resolution
+    depends on config and on other files while parsing does not, which keeps
+    invalidation to a single file's stat.
+
+    Languages are picked by extension alone so one file never has two owners and
+    the cache key is just the path.
   }
 }

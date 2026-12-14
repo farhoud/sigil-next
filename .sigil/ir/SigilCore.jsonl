@@ -1,3 +1,15 @@
-{"key":"constraints:~:2875ebbf","sha":"2875ebbfe4478231","facts":[{"Forbids":{"subject":"SigilCore","target":{"Comp":"Frontend"},"declared_in":"SigilCore"}},{"Forbids":{"subject":"SigilCore","target":{"Comp":"Extraction"},"declared_in":"SigilCore"}},{"Forbids":{"subject":"SigilCore","target":{"Comp":"Verification"},"declared_in":"SigilCore"}},{"Forbids":{"subject":"SigilCore","target":{"Comp":"Commands"},"declared_in":"SigilCore"}},{"Forbids":{"subject":"SigilCore","target":{"Comp":"Cli"},"declared_in":"SigilCore"}}]}
-{"key":"constraints:~:a9765fb6","sha":"a9765fb6f5a99843","facts":[],"unformalized":"background_prose"}
-{"key":"interface:~:85c98f0d","sha":"85c98f0d379d8964","facts":[],"unformalized":"background_prose"}
+{"key":"cases:~:1b4392d7","sha":"1b4392d7dd0b5d12","facts":[],"unformalized":"illustrative_case"}
+{"key":"cases:~:24f164ac","sha":"24f164ace7979dad","facts":[],"unformalized":"illustrative_case"}
+{"key":"cases:~:3e9d2c07","sha":"3e9d2c074f4fa376","facts":[],"unformalized":"illustrative_case"}
+{"key":"constraints:~:3889b756","sha":"3889b75617cdbe0c","facts":[{"ClosedDeps":{"subject":"SigilCore","declared_in":"SigilCore"}},{"Forbids":{"subject":"SigilCore","target":{"Comp":"Frontend"},"declared_in":"SigilCore"}},{"Forbids":{"subject":"SigilCore","target":{"Comp":"Extraction"},"declared_in":"SigilCore"}},{"Forbids":{"subject":"SigilCore","target":{"Comp":"Verification"},"declared_in":"SigilCore"}},{"Forbids":{"subject":"SigilCore","target":{"Comp":"Commands"},"declared_in":"SigilCore"}},{"Forbids":{"subject":"SigilCore","target":{"Comp":"Cli"},"declared_in":"SigilCore"}}]}
+{"key":"constraints:~:909b358b","sha":"909b358b98a4c1f4","facts":[],"unformalized":"non_import_ops"}
+{"key":"constraints:~:b803c205","sha":"b803c205c07ad86f","facts":[],"unformalized":"background_prose"}
+{"key":"interface:~:0caa9875","sha":"0caa987500b90cfe","facts":[{"Exposes":{"tag":"parse document"}}]}
+{"key":"interface:~:4c1be0ed","sha":"4c1be0edd1f28d23","facts":[{"Exposes":{"tag":"discover workspace"}}]}
+{"key":"interface:~:9313d8e4","sha":"9313d8e41fdbfdcc","facts":[{"Exposes":{"tag":"format text"}}]}
+{"key":"interface:~:d38bd22d","sha":"d38bd22d3eaabba5","facts":[{"Exposes":{"tag":"read config"}}]}
+{"key":"logic:~:33a96f18","sha":"33a96f18ce4522ee","facts":[],"unformalized":"background_prose"}
+{"key":"logic:~:8b8ffa0e","sha":"8b8ffa0ee7ced203","facts":[],"unformalized":"background_prose"}
+{"key":"logic:~:e9ef3cbb","sha":"e9ef3cbb9cf7cb3b","facts":[],"unformalized":"background_prose"}
+{"key":"state:~:6c525c0f","sha":"6c525c0fe9c266df","facts":[],"unformalized":"background_prose"}
+{"key":"state:~:bcd08f08","sha":"bcd08f0876436f59","facts":[],"unformalized":"background_prose"}

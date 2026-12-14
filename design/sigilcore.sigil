@@ -1,17 +1,70 @@
 component SigilCore {
   goal {
-    The vendored language core: parse, resolve and format designs.
+    SigilCore is the vendored language core: it parses sigil designs, resolves tag
+    references and writes designs back in canonical form, knowing nothing about the
+    engine built on top of it.
+  }
+
+  state {
+    A *parsed document* holds components, their ordered sections, facets (blank
+    line separated paragraphs), optional literal payloads and import lines. A
+    *workspace* is the set of documents plus the parsed config, read through a file
+    system seam that can be disk, memory or an in memory overlay of unsaved edits.
+  }
+
+  logic {
+    The *read pipeline* runs in stages: discover the workspace root, read the
+    config, list the source files, parse each file into a document, then resolve.
+    Diagnostics from every stage are ordered by stage then position so output is
+    deterministic.
+
+    *Tag matching* tokenizes every facet, matches phrases against the vocabulary of
+    tags in scope (local definitions plus selected imports, longest phrase first)
+    and reports unknown, duplicate or unused ones.
+
+    *Canonical reflow* re-flows each facet to the line width and keeps tag markup
+    and payloads intact.
   }
 
   constraints {
-    *core independence* SigilCore depends on nothing in the engine: not on
-    Frontend, Extraction, Verification, Commands or Cli.
+    SigilCore depends on none of Frontend, Extraction, Verification, Commands or
+    Cli, and has closed dependencies. *core independence*
 
-    *core cycles* Cycles inside SigilCore are allowed.
+    SigilCore allows cycles among its own modules, since parsing, inline scanning
+    and resolution reference each other. *core internal cycles*
+  }
+
+  cases {
+    A *malformed structure* case: a design with a missing goal or interface
+    section, sections out of order, a repeated section or an unknown section name
+    is rejected with a parse diagnostic naming the component.
+
+    A *bad import* case: importing a tag the provider does not define, or one never
+    used in the importing file's prose, is an error; redefining an imported tag
+    locally is an error too.
   }
 
   interface {
-    *language surface* SigilCore offers parsing, tag resolution and formatting of
-    designs to the layers above it.
+    SigilCore exposes *parse document*: given a path and source text it returns a
+    document plus parse diagnostics. It never panics on bad input and does not
+    touch the disk.
+
+    SigilCore exposes *format text*: given a path and text it returns the canonical
+    text and diagnostics, or reports the file as failed when resolution would
+    break. Callers write the file only on success.
+
+    SigilCore exposes *read config*: given a path and bytes it returns the parsed
+    config or diagnostics. Unknown tools entries stay untouched so sibling tools
+    can share the same config file.
+
+    SigilCore exposes *discover workspace*: from a start directory it finds the
+    root holding the config and returns it with any discovery errors. Callers must
+    not assume a root exists.
+  }
+
+  decisions {
+    The core is vendored with a small isolated module for tag matching so upstream
+    grammar stays untouched; tag identity is case folded so a reviewer's phrasing
+    never creates a second tag.
   }
 }

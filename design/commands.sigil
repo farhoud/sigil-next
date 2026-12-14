@@ -1,14 +1,102 @@
+@design/vocab.sigil from Vocab import { diagnostic record }
+
 component Commands {
   goal {
-    The command modules and the test runner behind the CLI verbs.
+    Commands implements every sigil verb as a library function with typed inputs
+    and a result, so the binary stays a thin shell and tests can drive each verb
+    without a process.
+  }
+
+  state {
+    The *write lock* is one advisory file lock inside the cache folder that every
+    writer of the sigil folder takes first. Readers take none and rely on atomic
+    replace writes.
+
+    A *sync pack* is a short batch of numbered handles for facets that need a model
+    answer and for symbols that need binding, with an id and a size budget. An
+    *apply* answers handles by id and fails stale when the world changed
+    underneath.
+
+    A *proof record* per test id keeps pass or fail plus a hash of the test file
+    and what it depends on; an ambiguity table lists test ids a runner report could
+    not map to exactly one test.
+
+    A *ratchet* is a one way freeze of a component's current exports and import
+    edges, later only tightened.
+  }
+
+  logic {
+    *Init* checks everything that can fail, takes the lock, writes the cache ignore
+    file and writes the config last as the commit point, so a crash leaves no
+    config and a rerun works. From map it derives one component per source root and
+    per first level directory.
+
+    *Sync* first compiles deterministically and heals renamed bindings, then emits
+    a pack under the token budget. Apply checks each item atomically against the
+    current prose hash and symbol hash, writes accepted rows and reports rejected
+    and stale items with exit one.
+
+    *Brief* is risk first: it runs check against an optional base or git range,
+    prints a Red Box of weakenings, spec size growth, hotspots, erosion challenges
+    and the decisions of the touched components, and with blast adds a name based
+    reach of changed definitions.
+
+    *Test run* refuses early without a sigil folder, hashes test files, runs the
+    wrapped command, reads its report, maps each result to bound test ids against
+    the index taken before the run, and merges proofs under the lock. A skipped,
+    flaky or ambiguous result removes proof rather than adding one.
+
+    *Format batch* checks that every selected file formats and still resolves, then
+    writes all changed files or none.
   }
 
   constraints {
-    *commands direction* Commands never depends on Cli.
+    Commands never depends on Cli. *commands direction*
+
+    Every writer takes the write lock before reading what it will change, waits up
+    to ten seconds and then fails busy. *writers locked*
+  }
+
+  cases {
+    Sync apply with a wrong pack id, a stale hash, a fabricated literal or an
+    unknown handle rejects that item only; accepted items still land. This is the
+    *partial apply* case.
+
+    A *waive scope* case: waive writes only a binding row for an existing symbol
+    under a named decisions group; it records no approval, so the erosion challenge
+    it raises still needs a human answer.
   }
 
   interface {
-    *command surface* Commands offers one module per verb, and the test runner, to
-    the binary.
+    Commands exposes *run check formatting*: given a root, cwd, paths and a check
+    flag it returns per file status and a diagnostic record list. Exit zero means
+    canonical, one means non canonical or unreadable, usage errors are two.
+
+    Commands exposes *sync pack and apply*: pack returns an id, text, healed and
+    remaining counts; apply takes the JSON answer and returns accepted, rejected
+    and stale lists. Done means zero remaining in this pack.
+
+    Commands exposes *write brief*: given a world and options (component, files,
+    base, git range, blast) it returns markdown or an error. It reads only and
+    never writes the sigil folder.
+
+    Commands exposes *run tests for proofs*: it takes a command or an existing
+    report and returns an exit code, summary lines and ambiguity diagnostics. It
+    never creates a workspace.
+
+    Commands exposes *init and ratchet and waive*, each locked and atomic: init
+    refuses an existing config, ratchet freezes a scope, and waive adds one
+    binding.
+  }
+
+  decisions {
+    Each verb returns data instead of printing so the same code serves the binary
+    and tests, and exit codes are decided only at the edge.
+
+    The commit point is the config file so scaffolding is retryable without cleanup
+    commands.
+
+    Proof is removed rather than set to unknown on skips: absence is the single
+    representation of no evidence.
   }
 }

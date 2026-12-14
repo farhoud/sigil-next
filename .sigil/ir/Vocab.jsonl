@@ -1,2 +1,10 @@
-{"key":"constraints:~:66cfc8f0","sha":"66cfc8f0902ae052","facts":[{"Kernel":{"comp":"Vocab","declared_in":"Vocab"}}]}
-{"key":"interface:~:e211f4af","sha":"e211f4af3a0d05fa","facts":[],"unformalized":"background_prose"}
+{"key":"cases:~:d01adb66","sha":"d01adb6672262896","facts":[],"unformalized":"illustrative_case"}
+{"key":"constraints:~:5221912c","sha":"5221912c02aeb8c2","facts":[{"Kernel":{"comp":"Vocab","declared_in":"Vocab"}}]}
+{"key":"constraints:~:e009bccb","sha":"e009bccbcad4f999","facts":[],"unformalized":"non_import_ops"}
+{"key":"interface:~:0de224ff","sha":"0de224ff2125d34c","facts":[{"Exposes":{"tag":"diagnostic record"}}]}
+{"key":"interface:~:1052c7c0","sha":"1052c7c0a12fd3cb","facts":[{"Exposes":{"tag":"token estimate"}}]}
+{"key":"interface:~:efcb866d","sha":"efcb866dd8d6ba4f","facts":[{"Exposes":{"tag":"content hash"}}]}
+{"key":"logic:~:9be64dd4","sha":"9be64dd43b928170","facts":[],"unformalized":"background_prose"}
+{"key":"logic:~:e4e86feb","sha":"e4e86feb57276f19","facts":[],"unformalized":"background_prose"}
+{"key":"state:~:7f6c1e17","sha":"7f6c1e173639ed2e","facts":[],"unformalized":"background_prose"}
+{"key":"state:~:93da1332","sha":"93da1332d0f4c436","facts":[],"unformalized":"background_prose"}

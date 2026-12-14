@@ -26,8 +26,8 @@ const FORBIDS: [(&str, &str); 11] = [
     ("Verification", "Cli"),
     ("Commands", "Cli"),
 ];
-const MAX_LINES: usize = 250;
-const MAX_FACETS: usize = 40;
+const MAX_LINES: usize = 700;
+const MAX_FACETS: usize = 120;
 
 fn repo() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -161,13 +161,23 @@ fn committed_ir_holds_the_layer_rules_and_no_claims() {
     assert_eq!(kernel.len(), 1);
     assert_eq!(kernel[0]["comp"], "Vocab");
 
-    let closed: Vec<String> = of_kind("ClosedDeps").into_iter().map(|f| f["subject"].as_str().unwrap().into()).collect();
-    assert_eq!(closed, ["Frontend"], "Frontend is closed; SigilCore is kept clean by Forbids");
+    let closed: BTreeSet<String> = of_kind("ClosedDeps").into_iter().map(|f| f["subject"].as_str().unwrap().into()).collect();
+    assert_eq!(closed, ["Frontend", "SigilCore"].into_iter().map(String::from).collect(), "Frontend and SigilCore both declare ClosedDeps");
     let allows: Vec<(String, String)> =
         of_kind("Allows").into_iter().map(|f| (f["subject"].as_str().unwrap().into(), f["target"]["Comp"].as_str().unwrap().into())).collect();
     assert_eq!(allows, [("Frontend".to_string(), "SigilCore".to_string())]);
 
+    let exposes = of_kind("Exposes");
+    assert!(exposes.len() >= 20, "key layer integration entrypoints should be exposed and bound, got {}", exposes.len());
     assert!(of_kind("Claim").is_empty(), "no per-export Claim (KD3)");
+
+    // Every layer spec must be a real comprehension + integration spec, not a bare dependency map.
+    for layer in LAYERS {
+        let text = std::fs::read_to_string(repo().join(format!("design/{}.sigil", layer.to_lowercase()))).unwrap();
+        for sec in ["goal {", "state {", "logic {", "constraints {", "interface {", "decisions {"] {
+            assert!(text.contains(sec), "design/{}.sigil missing `{sec}` section", layer.to_lowercase());
+        }
+    }
 }
 
 #[test]
@@ -216,11 +226,11 @@ fn design_files_are_the_seven_layers_and_no_other_sigil_file_is_in_the_design() 
 }
 
 #[test]
-fn budget_is_250_lines_and_40_facets() {
-    assert!(within_budget(40, 250));
-    assert!(!within_budget(41, 250));
-    assert!(!within_budget(40, 251));
-    assert_eq!(parse_spec("spec: 26 facets, 114 lines across 7 components"), (26, 114));
+fn budget_is_700_lines_and_120_facets() {
+    assert!(within_budget(120, 700));
+    assert!(!within_budget(121, 700));
+    assert!(!within_budget(120, 701));
+    assert_eq!(parse_spec("spec: 119 facets, 571 lines across 7 components"), (119, 571));
 }
 
 #[test]

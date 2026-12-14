@@ -1,0 +1,3 @@
+{"kind":"Implements","comp":"Vocab","tag":"content hash","sym":"src/lib.rs::sha_hex","h":"aa83b913"}
+{"kind":"Implements","comp":"Vocab","tag":"diagnostic record","sym":"src/lib.rs::Diag","h":"11b052ab"}
+{"kind":"Implements","comp":"Vocab","tag":"token estimate","sym":"src/lib.rs::est_tokens","h":"ef271ceb"}

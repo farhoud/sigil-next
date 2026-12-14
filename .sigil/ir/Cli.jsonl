@@ -1,2 +1,13 @@
-{"key":"constraints:~:47b785e0","sha":"47b785e0f7a7ff89","facts":[{"Acyclic":{"over":["Vocab","SigilCore","Frontend","Extraction","Verification","Commands","Cli"],"declared_in":"Cli"}}]}
-{"key":"interface:~:e13c8ec0","sha":"e13c8ec0858fea68","facts":[],"unformalized":"background_prose"}
+{"key":"cases:~:57af5f07","sha":"57af5f0769c4db94","facts":[],"unformalized":"background_prose"}
+{"key":"cases:~:c85f672e","sha":"c85f672e33fecdd5","facts":[],"unformalized":"background_prose"}
+{"key":"constraints:~:073a2ac1","sha":"073a2ac10754fe13","facts":[],"unformalized":"background_prose"}
+{"key":"constraints:~:926ef949","sha":"926ef949f4548a6d","facts":[{"Acyclic":{"over":["Cli","Commands","Verification","Extraction","Frontend","SigilCore","Vocab"],"declared_in":"Cli"}}]}
+{"key":"constraints:~:ab34db71","sha":"ab34db718bccd37c","facts":[],"unformalized":"background_prose"}
+{"key":"interface:~:5d3982ac","sha":"5d3982ac6859b43e","facts":[],"unformalized":"non_import_ops"}
+{"key":"interface:~:d4457723","sha":"d44577234db3a627","facts":[],"unformalized":"non_import_ops"}
+{"key":"interface:~:e9c44170","sha":"e9c44170a1d079ac","facts":[],"unformalized":"non_import_ops"}
+{"key":"interface:~:f7aefa8d","sha":"f7aefa8db562642c","facts":[],"unformalized":"non_import_ops"}
+{"key":"logic:~:5181f553","sha":"5181f5534afb532d","facts":[],"unformalized":"background_prose"}
+{"key":"logic:~:c885e186","sha":"c885e1865bb05a60","facts":[],"unformalized":"background_prose"}
+{"key":"state:~:68c7802e","sha":"68c7802e533033c1","facts":[],"unformalized":"background_prose"}
+{"key":"state:~:f77f244c","sha":"f77f244c14012f57","facts":[],"unformalized":"background_prose"}

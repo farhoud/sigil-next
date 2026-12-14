@@ -1,15 +1,52 @@
 component Vocab {
   goal {
-    Shared vocabulary every layer may use: severity, diagnostics and hashing.
+    Vocab is the small shared language every other layer speaks: severities,
+    diagnostics, stable hashing and a token estimate.
+  }
+
+  state {
+    A *severity scale* is info, warning or error, ordered so a report can take the
+    worst one.
+
+    A *diagnostic shape* carries a stable code name, a severity, a location string
+    and a message; the code name is the contract that tests and scripts match on.
+  }
+
+  logic {
+    *Component ownership* of a diagnostic: its location is the component name, the
+    name plus a colon detail, or a state row path under the ir, bindings or answers
+    folders. The match is on whole names, so a component called Book never claims
+    diagnostics of one called Booking.
+
+    *Separator hashing* joins its parts with a separator byte before digesting, so
+    two different part lists never collapse into the same text. The token estimate
+    is a cheap length based guess used to size sync packs.
   }
 
   constraints {
-    *shared vocabulary* Vocab is a kernel: any layer may use it without declaring a
-    dependency on it.
+    Vocab is a *shared kernel*: every layer may use it without declaring a
+    dependency on it, and Vocab itself depends on no other layer.
+
+    Diagnostic code names are *stable codes*; renaming one breaks every caller that
+    matches on it, so a code changes only with its tests.
   }
 
   interface {
-    *vocabulary surface* Vocab offers severity levels, diagnostic codes and content
-    hashing to all layers.
+    Vocab exposes a *diagnostic record* built from a code, severity, location and
+    message. Callers build it once and may ask whether it is located in a named
+    component; the answer is a plain boolean and never fails.
+
+    Vocab exposes a *content hash* over ordered text parts. It takes any number of
+    strings, returns lowercase hex, never fails, and is the only digest other
+    layers should use for fingerprints and cache keys.
+
+    Vocab exposes a *token estimate* for budgeting packs. It takes text and returns
+    an approximate count; it is a heuristic, not a tokenizer.
+  }
+
+  decisions {
+    Diagnostics are plain data with string codes instead of an enum so new layers
+    can add codes without touching this file, and tests can pin the exact code a
+    failure produces.
   }
 }

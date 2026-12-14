@@ -1,4 +1,11 @@
-{"kind":"ImplementsRule","comp":"Verification","rule":"r_diagnostic_coverage","sym":"src/kernel.rs::check","h":"a6d0df59"}
-{"kind":"ImplementsRule","comp":"Verification","rule":"r_weakening_report","sym":"src/weaken.rs::compute","h":"d4a56c03"}
-{"kind":"TestedBy","comp":"Verification","rule":"r_diagnostic_coverage","test":"tests/diagnostics.rs::every_gated_diagnostic_has_a_ledger_entry_naming_an_existing_test"}
-{"kind":"TestedBy","comp":"Verification","rule":"r_weakening_report","test":"tests/weakening.rs::ae6_each_config_loosening_fires_and_each_tightening_does_not"}
+{"kind":"Implements","comp":"Verification","tag":"Rule status","sym":"src/kernel.rs::rule_status","h":"b30c0f92"}
+{"kind":"Implements","comp":"Verification","tag":"check world","sym":"src/kernel.rs::check","h":"a6d0df59"}
+{"kind":"Implements","comp":"Verification","tag":"compute weakening","sym":"src/weaken.rs::compute","h":"d4a56c03"}
+{"kind":"Implements","comp":"Verification","tag":"evidence support","sym":"src/evidence.rs::Evidence::supports","h":"0748d5ec"}
+{"kind":"Implements","comp":"Verification","tag":"read base","sym":"src/base.rs::Base::read","h":"342661fd"}
+{"kind":"Implements","comp":"Verification","tag":"row shape check","sym":"src/store.rs::row_shape","h":"05127beb"}
+{"kind":"Implements","comp":"Verification","tag":"weakening","sym":"src/weaken.rs::Weakening","h":"8cf5ff97"}
+{"kind":"ImplementsRule","comp":"Verification","rule":"r_config_loosening","sym":"src/weaken.rs::compute","h":"d4a56c03"}
+{"kind":"ImplementsRule","comp":"Verification","rule":"r_gated_diag_tested","sym":"src/kernel.rs::check","h":"a6d0df59"}
+{"kind":"TestedBy","comp":"Verification","rule":"r_config_loosening","test":"tests/weakening.rs::ae6_each_config_loosening_fires_and_each_tightening_does_not"}
+{"kind":"TestedBy","comp":"Verification","rule":"r_gated_diag_tested","test":"tests/diagnostics.rs::every_gated_diagnostic_has_a_ledger_entry_naming_an_existing_test"}

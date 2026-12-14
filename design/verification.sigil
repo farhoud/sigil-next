@@ -1,22 +1,110 @@
+@design/vocab.sigil from Vocab import { diagnostic record }
+
 component Verification {
   goal {
-    The checking engine: kernel, base snapshots, challenges, weakening, store and
-    evidence.
+    Verification decides whether the code still honors the design: it validates
+    stored rows, runs the deterministic laws over design and observed imports, and
+    refuses any change that quietly weakens a contract.
+  }
+
+  state {
+    A *stored row* family lives under the sigil folder: compiled rows per
+    component, bindings per component, human answers, a ratchet lock of frozen
+    exports and import edges, and a proofs file of test outcomes. Every row is
+    untrusted input and is shape checked on read.
+
+    *Rule status* is a two bit Belnap value: Proven when every linked test passed
+    on a fresh proof, Refuted on a failing test or a human refuted answer, Conflict
+    when both hold, Unrun when a linked test has no fresh proof, and Open when no
+    test is linked.
+
+    A *base snapshot* is the same files read from a directory or a git commit,
+    resolved once to a commit id so a moving head cannot split a run across two
+    bases.
+
+    A *weakening* is a per component account of what the working tree loosened
+    against the base: dropped facts, widened allowances, loosened config, new
+    waivers, ratchet growth, narrowed file selection.
+  }
+
+  logic {
+    *Prose to row coherence* (law five) classifies each compiled facet's
+    stored row: missing, bad hash, stale against the prose, malformed, hollowed (a
+    constraints facet naming a declared component left unformalized, or downgraded
+    from facts to unformalized) or fabricated (a package or path literal absent
+    from that facet's own evidence). Only live rows feed the other laws.
+
+    *Dependency laws* compute declared and observed edges: forbidden targets,
+    closed worlds and allowed sets, tag visibility for sole importers, and
+    acyclicity over claimed components. Observed edges walk resolved imports across
+    files and report the path that caused them.
+
+    *Binding soundness* checks every bound symbol still exists, still belongs to
+    its component and keeps its syntax hash anchor; reverse completeness on
+    ratcheted components flags exports that nothing binds.
+
+    *Weakening detection* diffs current facts, config and bindings against the base
+    and raises an erosion challenge per component. Only a human answer made at a
+    terminal, carrying a fingerprint of the current facts, clears it; any further
+    change reopens it.
   }
 
   constraints {
-    *verification direction* Verification never depends on Commands or Cli.
+    Verification never depends on Commands or Cli. *verification direction*
 
-    *verification cycles* Cycles inside Verification are allowed.
+    Verification allows cycles among its own modules, since the kernel, store, base
+    and weakening code reference each other. *verification internal cycles*
 
-    *diagnostic coverage* Every gated diagnostic has a triggering test.
+    Every gated diagnostic has a triggering test: each diagnostic code that fails a
+    gated check is named in a ledger that points at a real test.
+    *gated diagnostics tested*
 
-    *weakening report* A loosened config setting is reported as weakening against
-    the base.
+    A loosened config setting is reported as weakening against the base, and a
+    tightened one is not. *config loosening reported*
+  }
+
+  cases {
+    A *skipped test* proof: a linked test that was skipped, ignored or is ambiguous
+    by name carries no proof, so its rule stays Unrun and never reads as Proven.
+
+    A removed or renamed component, grown ratchet lock or narrowed file selection
+    is an *unwaivable weakening*; no component answer clears it.
+
+    A malformed stored row blocks its component: it is one error at its line, and
+    the other laws ignore that component's rows.
   }
 
   interface {
-    *checking surface* Verification offers checks, weakening reports and evidence
-    to the layers above it.
+    Verification exposes *check world*: given a loaded world and options it returns
+    each diagnostic record, rule statuses and unresolved local imports. Design only
+    skips code laws, strict raises warnings to errors, and gate needs a base. The
+    caller maps any error to exit one.
+
+    Verification exposes *read base*: it opens a directory or a git ref and returns
+    rows, bindings, ratchet lock and config as they were. A ref that cannot
+    resolve, or starts with a dash, is an error string.
+
+    Verification exposes *compute weakening*: from the current state and a base it
+    returns the per component weakening plus unwaivable items. It is pure: no input
+    output, no git.
+
+    Verification exposes *row shape check*: it validates one stored row's facts
+    against the kernel's vocabulary and returns the reason it was refused. Callers
+    never write a row that fails it.
+
+    Verification exposes *evidence support*: whether a path or package literal
+    appears as a whole token in a facet's own evidence text.
+  }
+
+  decisions {
+    The gate, the Red Box in a brief and the answer fingerprint all read the same
+    weakening value, so they can never disagree about what changed.
+
+    Rule status is Belnap rather than a boolean so a failing test and a human
+    refutation together show as conflict instead of hiding either.
+
+    Stored rows are untrusted by design: the design file is the source of truth and
+    rows are a cache of its formalization, so tampering is caught by hash rather
+    than trusted.
   }
 }

@@ -1,2 +1,21 @@
-{"key":"constraints:~:6fb40992","sha":"6fb4099298478046","facts":[{"Forbids":{"subject":"Commands","target":{"Comp":"Cli"},"declared_in":"Commands"}}]}
-{"key":"interface:~:e5ddf65d","sha":"e5ddf65d038a7df7","facts":[],"unformalized":"background_prose"}
+{"key":"cases:~:6cbb7e42","sha":"6cbb7e42fa0292e1","facts":[],"unformalized":"illustrative_case"}
+{"key":"cases:~:8b960ba1","sha":"8b960ba182b4c171","facts":[],"unformalized":"illustrative_case"}
+{"key":"cases:~:be8fc09d","sha":"be8fc09dd7ea2084","facts":[],"unformalized":"illustrative_case"}
+{"key":"cases:~:dcbe5b33","sha":"dcbe5b33f22b28e3","facts":[],"unformalized":"illustrative_case"}
+{"key":"constraints:~:4f663774","sha":"4f663774818ca15a","facts":[],"unformalized":"non_import_ops"}
+{"key":"constraints:~:d3ba997d","sha":"d3ba997d8e629764","facts":[],"unformalized":"non_import_ops"}
+{"key":"constraints:~:ec3c33c1","sha":"ec3c33c197cc2f2d","facts":[{"Forbids":{"subject":"Commands","target":{"Comp":"Cli"},"declared_in":"Commands"}}]}
+{"key":"interface:~:55949f4c","sha":"55949f4c640b16de","facts":[{"Exposes":{"tag":"run check formatting"}}]}
+{"key":"interface:~:58a70d5b","sha":"58a70d5b2745b19f","facts":[{"Exposes":{"tag":"init and ratchet and waive"}}]}
+{"key":"interface:~:9be0872b","sha":"9be0872b2285084d","facts":[{"Exposes":{"tag":"run tests for proofs"}}]}
+{"key":"interface:~:a87cd44c","sha":"a87cd44c77536d4d","facts":[{"Exposes":{"tag":"sync pack and apply"}}]}
+{"key":"interface:~:b67ec67c","sha":"b67ec67ccc742abf","facts":[{"Exposes":{"tag":"write brief"}}]}
+{"key":"logic:~:02272a44","sha":"02272a4447837d74","facts":[],"unformalized":"background_prose"}
+{"key":"logic:~:0abe6b4d","sha":"0abe6b4da4f080da","facts":[],"unformalized":"background_prose"}
+{"key":"logic:~:111909af","sha":"111909afea23df8f","facts":[],"unformalized":"background_prose"}
+{"key":"logic:~:73e1c126","sha":"73e1c12689717450","facts":[],"unformalized":"background_prose"}
+{"key":"logic:~:b0d213b5","sha":"b0d213b5e3390c20","facts":[],"unformalized":"background_prose"}
+{"key":"state:~:270313c0","sha":"270313c0a410ad19","facts":[],"unformalized":"background_prose"}
+{"key":"state:~:50082e38","sha":"50082e383d9a892c","facts":[],"unformalized":"background_prose"}
+{"key":"state:~:b0384edb","sha":"b0384edb1b83a0d7","facts":[],"unformalized":"background_prose"}
+{"key":"state:~:ecbde4db","sha":"ecbde4dba3a5458d","facts":[],"unformalized":"background_prose"}

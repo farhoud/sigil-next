@@ -1,14 +1,78 @@
+@design/vocab.sigil from Vocab import { diagnostic record }
+
 component Frontend {
   goal {
-    The adapter that reads the workspace config and design for the engine.
+    Frontend is the adapter between the language core and the engine: it turns the
+    config file and the design files into the plain components, facets and scopes
+    the layers above consume.
+  }
+
+  state {
+    A *component config* holds the scope globs, exclude globs, an exports mode (all
+    or boundary), optional entry files and a strictness setting (off, ratchet or
+    on) for each component declared under the sigil tool entry of the config. A
+    sibling tool entry for another tool is ignored.
+
+    A *design view* is a set of documents, each with its imports and components. A
+    component lists its facets, the section each belongs to, and the tags it
+    defines. A facet has a content addressed key built from its section, group and
+    normalized prose, so editing prose changes the key and renaming nothing keeps
+    it.
+  }
+
+  logic {
+    *Design loading* builds an in memory workspace from the config and the design
+    files, resolves it through the core, then copies the result into the view. Core
+    diagnostics are kept as engine diagnostics with the same codes, so a parse
+    error is reported once and never twice.
+
+    *Scope ranking* picks the owner of a file: components whose exclude globs match
+    are skipped, then the best match wins by literal path segments first, fewer
+    wildcards second and longer pattern third. An exact tie between two components
+    is an error rather than a guess.
   }
 
   constraints {
-    *frontend deps* Frontend depends only on SigilCore.
+    Frontend depends only on SigilCore: it has closed dependencies and is allowed
+    to depend on SigilCore. *frontend closed deps*
+
+    Compiled sections are state, logic, constraints, cases and interface; goal and
+    decisions are prose only and never reach the compiled rows. *compiled sections*
+  }
+
+  cases {
+    Two components that match one file with an identical rank give an
+    *ambiguous scope* error naming the file; no owner is chosen.
+
+    A config that cannot be read fails with a message the callers print as is; a
+    missing components entry yields an empty component list, not an error. This is
+    the *config failure* case.
   }
 
   interface {
-    *workspace surface* Frontend offers the workspace config and the design as the
-    engine reads them.
+    Frontend exposes *load config*: given a workspace root it returns the parsed
+    config or a message string. Exit behavior is the caller's; Frontend never
+    exits. Also available from raw bytes, which is how a base snapshot is read.
+
+    Frontend exposes *owner of path*: given a workspace relative path it returns
+    the owning component, none for unowned files, or an ambiguity
+    diagnostic record. Callers must pass forward slash paths.
+
+    Frontend exposes *load design*: given a root and its config it returns the
+    design view and its diagnostics, reading only design files and never writing.
+    Callers must treat a non empty diagnostic list as a reason to distrust any
+    compiled row of the affected component.
+
+    Frontend exposes *list workspace files*: it walks the root and skips version
+    control, build output, virtual environments and the sigil folder, returning
+    sorted forward slash paths.
+  }
+
+  decisions {
+    Ranking by literal prefix first means a narrow component carved out of a wide
+    one wins without exclude lists, which keeps configs short.
+
+    Facet keys hash the prose rather than a position so reordering paragraphs does
+    not invalidate compiled rows.
   }
 }

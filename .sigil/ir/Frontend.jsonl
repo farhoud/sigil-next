@@ -1,2 +1,15 @@
-{"key":"constraints:~:2efb9396","sha":"2efb9396bcbe2f2a","facts":[{"ClosedDeps":{"subject":"Frontend","declared_in":"Frontend"}},{"Allows":{"subject":"Frontend","target":{"Comp":"SigilCore"},"declared_in":"Frontend"}}]}
-{"key":"interface:~:def8e66b","sha":"def8e66b19bc1c32","facts":[],"unformalized":"background_prose"}
+{"key":"cases:~:050f4113","sha":"050f4113a43769ec","facts":[],"unformalized":"illustrative_case"}
+{"key":"cases:~:8a323228","sha":"8a32322861b2002e","facts":[],"unformalized":"illustrative_case"}
+{"key":"cases:~:d84c2992","sha":"d84c29920621693b","facts":[],"unformalized":"illustrative_case"}
+{"key":"constraints:~:18fe1924","sha":"18fe192463478e2a","facts":[],"unformalized":"non_import_ops"}
+{"key":"constraints:~:46da25f5","sha":"46da25f5dbc29677","facts":[],"unformalized":"non_import_ops"}
+{"key":"constraints:~:f5aa232f","sha":"f5aa232f807bc7fb","facts":[{"ClosedDeps":{"subject":"Frontend","declared_in":"Frontend"}},{"Allows":{"subject":"Frontend","target":{"Comp":"SigilCore"},"declared_in":"Frontend"}}]}
+{"key":"interface:~:10a64a7d","sha":"10a64a7dd7aef928","facts":[{"Exposes":{"tag":"list workspace files"}}]}
+{"key":"interface:~:97529108","sha":"97529108318cb318","facts":[{"Exposes":{"tag":"load config"}}]}
+{"key":"interface:~:ae77fe28","sha":"ae77fe28f2f9d26d","facts":[{"Exposes":{"tag":"load design"}}]}
+{"key":"interface:~:e0f0e480","sha":"e0f0e48077b819a9","facts":[{"Exposes":{"tag":"owner of path"}}]}
+{"key":"logic:~:08f0bc5c","sha":"08f0bc5c39e378e6","facts":[],"unformalized":"background_prose"}
+{"key":"logic:~:34ee3bf9","sha":"34ee3bf9f9dd336a","facts":[],"unformalized":"background_prose"}
+{"key":"logic:~:63d8c0ca","sha":"63d8c0caf75cd20a","facts":[],"unformalized":"background_prose"}
+{"key":"state:~:440ab252","sha":"440ab252228206ec","facts":[],"unformalized":"background_prose"}
+{"key":"state:~:7359a835","sha":"7359a835d92ba1dc","facts":[],"unformalized":"background_prose"}

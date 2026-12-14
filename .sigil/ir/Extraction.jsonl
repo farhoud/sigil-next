@@ -1,3 +1,17 @@
-{"key":"constraints:~:102307ab","sha":"102307ab0752b247","facts":[{"Forbids":{"subject":"Extraction","target":{"Comp":"Verification"},"declared_in":"Extraction"}},{"Forbids":{"subject":"Extraction","target":{"Comp":"Commands"},"declared_in":"Extraction"}},{"Forbids":{"subject":"Extraction","target":{"Comp":"Cli"},"declared_in":"Extraction"}}]}
-{"key":"constraints:~:14b9f124","sha":"14b9f124c1ab69f5","facts":[{"Rule":{"id":"r_neutral_facts","tag":"neutral facts","summary":"Consumers read only neutral facts and the resolver table, never a language module or the parser."}}]}
-{"key":"interface:~:d4e6a213","sha":"d4e6a213a0f1c92d","facts":[],"unformalized":"background_prose"}
+{"key":"cases:~:15f1c348","sha":"15f1c3488d4ca57c","facts":[],"unformalized":"illustrative_case"}
+{"key":"cases:~:8cead0da","sha":"8cead0da376b11de","facts":[],"unformalized":"illustrative_case"}
+{"key":"cases:~:c079d751","sha":"c079d751f484d1fa","facts":[],"unformalized":"illustrative_case"}
+{"key":"constraints:~:2941dda4","sha":"2941dda4dbab9bd2","facts":[{"Forbids":{"subject":"Extraction","target":{"Comp":"Verification"},"declared_in":"Extraction"}},{"Forbids":{"subject":"Extraction","target":{"Comp":"Commands"},"declared_in":"Extraction"}},{"Forbids":{"subject":"Extraction","target":{"Comp":"Cli"},"declared_in":"Extraction"}}]}
+{"key":"constraints:~:38414008","sha":"384140085e0c699a","facts":[],"unformalized":"non_import_ops"}
+{"key":"constraints:~:7500d685","sha":"7500d685f18496ae","facts":[],"unformalized":"non_import_ops"}
+{"key":"constraints:~:c49e3705","sha":"c49e3705852e2b45","facts":[{"Rule":{"id":"r_neutral_facts","tag":"neutral facts boundary","summary":"consumers read only neutral file facts and the resolver table, never a language module or the parser"}}]}
+{"key":"interface:~:03d040ef","sha":"03d040ef17382f43","facts":[{"Exposes":{"tag":"build resolvers"}}]}
+{"key":"interface:~:7af17c1c","sha":"7af17c1c9eab9ab4","facts":[{"Exposes":{"tag":"scope spec helpers"}}]}
+{"key":"interface:~:7b7e38e2","sha":"7b7e38e2d651ca50","facts":[{"Exposes":{"tag":"load code"}}]}
+{"key":"interface:~:d9cf702a","sha":"d9cf702ad1d742e8","facts":[{"Exposes":{"tag":"test ids"}}]}
+{"key":"logic:~:31e6031c","sha":"31e6031cd5bdfc1c","facts":[],"unformalized":"background_prose"}
+{"key":"logic:~:4e068a89","sha":"4e068a89e7718b20","facts":[],"unformalized":"background_prose"}
+{"key":"logic:~:fa86ef58","sha":"fa86ef58556af073","facts":[],"unformalized":"background_prose"}
+{"key":"state:~:3af34555","sha":"3af34555c45c33ed","facts":[],"unformalized":"background_prose"}
+{"key":"state:~:8bc18f6e","sha":"8bc18f6e09d8564f","facts":[],"unformalized":"background_prose"}
+{"key":"state:~:d6fbdee0","sha":"d6fbdee0aa2380d9","facts":[],"unformalized":"background_prose"}

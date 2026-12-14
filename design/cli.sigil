@@ -1,14 +1,73 @@
+@design/vocab.sigil from Vocab import { diagnostic record }
+
 component Cli {
   goal {
-    The binary entry point that dispatches verbs to commands.
+    Cli is the sigil binary: it parses arguments, guards flag combinations, picks
+    the verb and turns results into text and exit codes.
+  }
+
+  state {
+    The *argument model* is the verb as first word, flags with or without a value,
+    and positional words that are neither. Value taking flags consume the next
+    word, so a path never gets mistaken for a flag.
+
+    The *exit code contract*: zero is success, one means the command ran and found
+    errors or rejected items, two means misuse or an environment failure such as a
+    busy lock or unknown verb.
+  }
+
+  logic {
+    *Dispatch* strips the verb, splits a test command at its first double dash so
+    wrapped flags are never read as sigil's, builds the cache option from the no
+    cache flag, and calls one command.
+
+    *Output rendering* prints each diagnostic record as severity, code, location
+    and message lines followed by a summary of counts and a rule status tally, or
+    the same data as JSON when asked.
   }
 
   constraints {
-    *layer stack* The seven layers Vocab, SigilCore, Frontend, Extraction,
-    Verification, Commands and Cli form one stack with no cycle between them.
+    Cli is the *cli top layer*: the only place that parses arguments, prints
+    results and exits the process.
+
+    The seven layers Cli, Commands, Verification, Extraction, Frontend, SigilCore
+    and Vocab must remain acyclic. *seven layer stack*
+
+    A flag that one verb owns is rejected on its siblings rather than ignored.
+    *flag guards*
+  }
+
+  cases {
+    A *git diff misuse* case: git diff on check or answer is refused with a message
+    pointing to the base flag, because a script must not believe a diff was
+    applied.
+
+    A *usage error* case: gate without a base, an unknown format value, or ingest
+    combined with a wrapped command is a usage error before anything is loaded.
   }
 
   interface {
-    *entry surface* Cli offers the verbs of the binary to users.
+    Cli offers the *sigil command line*: verbs init, map, ratchet, check, sync,
+    answer, brief, waive, fmt and test, taking a root flag for the workspace. Exit
+    codes follow the contract above; errors go to stderr.
+
+    Cli exposes *check options*: design only, strict, gate with a base, component
+    filter and JSON output. Gate and strict turn warnings into errors; component
+    filters only the printed diagnostics.
+
+    Cli exposes *sync options*: pack to print a pack, or apply from a file or
+    standard input. Exit one means a rejected or stale item, so agents loop until
+    the pack count is zero.
+
+    Cli exposes *answer verb*: recorded as human only at a terminal; piped input is
+    flagged as an agent and cannot clear erosion.
+  }
+
+  decisions {
+    The binary owns exit codes and printing so library layers stay free of process
+    exit and tests can run them in process.
+
+    Flag guards are strict because a silently ignored flag lets a script believe a
+    base or diff was applied when it was not.
   }
 }

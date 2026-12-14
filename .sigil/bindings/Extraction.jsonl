@@ -1,2 +1,6 @@
+{"kind":"Implements","comp":"Extraction","tag":"build resolvers","sym":"src/resolve/mod.rs::build_resolvers","h":"12b74e17"}
+{"kind":"Implements","comp":"Extraction","tag":"load code","sym":"src/extract/mod.rs::load_code_with","h":"c390ac72"}
+{"kind":"Implements","comp":"Extraction","tag":"scope spec helpers","sym":"src/extract/mod.rs::scope_spec","h":"3c4adcc3"}
+{"kind":"Implements","comp":"Extraction","tag":"test ids","sym":"src/extract/mod.rs::FileFacts::test_ids","h":"0a24042c"}
 {"kind":"ImplementsRule","comp":"Extraction","rule":"r_neutral_facts","sym":"src/extract/mod.rs::FileFacts","h":"0702a506"}
 {"kind":"TestedBy","comp":"Extraction","rule":"r_neutral_facts","test":"tests/extraction_boundary.rs::consumers_name_no_language_module_or_parser"}

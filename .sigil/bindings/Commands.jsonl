@@ -1,0 +1,8 @@
+{"kind":"Implements","comp":"Commands","tag":"Init","sym":"src/init.rs::init","h":"aa6d19e5"}
+{"kind":"Implements","comp":"Commands","tag":"apply","sym":"src/sync.rs::apply_with","h":"32b4f0d1"}
+{"kind":"Implements","comp":"Commands","tag":"init and ratchet and waive","sym":"src/init.rs::init","h":"aa6d19e5"}
+{"kind":"Implements","comp":"Commands","tag":"ratchet","sym":"src/map.rs::ratchet_with","h":"9250450e"}
+{"kind":"Implements","comp":"Commands","tag":"run check formatting","sym":"src/fmt.rs::run","h":"3235229c"}
+{"kind":"Implements","comp":"Commands","tag":"run tests for proofs","sym":"src/runner/run.rs::run_test_wait","h":"8a6eab17"}
+{"kind":"Implements","comp":"Commands","tag":"sync pack and apply","sym":"src/sync.rs::pack_with","h":"d7162521"}
+{"kind":"Implements","comp":"Commands","tag":"write brief","sym":"src/brief.rs::brief","h":"ffdb53b2"}

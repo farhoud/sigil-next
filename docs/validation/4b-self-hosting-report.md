@@ -115,3 +115,21 @@ Receipt: run `20261214-110349-f689cdda`, `status: complete`, verdict *Ready with
 - **Layer guard sees `use` imports only (P2, advisory, engine limit).** A fully-qualified `crate::kernel::X` in a type or expression, or a `#[path]` mod, crosses layers with no diagnostic (reproduced on a scratch copy; `use crate::sync::Pack;` in `src/kernel.rs` is caught). Fixing it means changing the Rust extractor, a 4B stop condition, so it is recorded, not worked around. The plant tests prove teeth for `use` edges only.
 - **Selfhost audit gaps (P2).** The Stage 2 audit does not see shell-redirect writes to `.sigil/config.json` or `.sigil/ratchet.lock`; for this run both files were diffed against the repository and are byte-identical. Before a rerun, add a post-run hash check of those two files. Applied in this branch: `prepare selfhost` no longer copies `tools/` or `tests/selfhost.rs` (they would hand a rerun the answer).
 - **Notes.** The committed `selfhost.toolcalls.jsonl` init event is hand-built from the subagent transcript, so isolation checks on it are vacuous. `tests/selfhost.rs` does not pin `ratchet.lock`; a `sigil ratchet --from-map` re-freeze is accepted silently. Proofs are machine-local and the gate has no CI wiring.
+
+---
+
+## Re-Dogfood v2 (2026-12-14): Comprehension & Integration Skill Upgrade
+
+After reading the initial 114-line / 26-facet dogfood specs, the architect identified a core product gap: omitting `state`, `logic`, `cases`, `decisions`, and concrete caller-facing `interface` contracts turned `design/*.sigil` into a bare dependency map that did not explain how `sigil-v2` works or how to integrate with each layer.
+
+- **Skill upgrade (`skills/sigil-author.md`, 58 raw lines, 16/16 `skills_lint` green):** Section 1 now explicitly forbids bare dependency maps and defines what `state`, `logic`, `constraints`, `cases`, `interface` (concrete inputs/preconditions, outputs/errors/guarantees, caller rules — never 1-line placeholders), and `decisions` must convey; Section 3 clarifies `"depends only on X"` as `ClosedDeps` + `Allows`; Section 5 documents direct `{"new":"Implements",...}` binding for `Exposes` tags without a `bN` handle and both Rust `TestedBy` id forms.
+- **Brief upgrade (`docs/validation/4b-layer-brief.md`):** Lifted the 250-line / 40-facet dependency-map cap to a 700-line / 120-facet comprehension & integration budget across the 7 layers, encouraging downward `@import`s and `Exposes` → `Implements` on key public entrypoints (~2–5 per layer).
+- **Authoring run (`claude -p --model sonnet`, `claude-sonnet-5-5`):** Ran in a fresh `skillval prepare selfhost` throwaway copy (`target/skill-validation/selfhost-v2`).
+  - **Audit:** `apply_rounds: 4`, `completed: true`, `last_pack_done: true`, `0` rejections (`FabricatedTarget: 0`, `DanglingRef: 0`, `MalformedStateRow: 0`), `0` behavioral violations (`.sigil/config.json` and `.sigil/ratchet.lock` byte-identical to the repo; only host-level `cc-plugin-*` enterprise default plugins appeared in the `init` list).
+  - **Draft & approval:** `spec: 119 facets, 570 lines across 7 components` (52–110 lines/layer), every layer carrying `goal`, `state`, `logic`, `constraints`, `cases`, concrete `interface` contracts (25 `Exposes` across library layers + 31 `Implements` bindings + 3 `ImplementsRule` + 3 `TestedBy`), and 14 `decisions` facets; `SigilCore` now declares both `ClosedDeps` and 5 `Forbids`. Architect approved with one 1-line factual fix in `design/verification.sigil` (`hollowed` prose corrected and re-synced via `sigil sync --pack`/`--apply -` → `this pack: 0` / `DONE`).
+- **Contract pin (`tests/selfhost.rs`):** Updated budget to 700 lines / 120 facets, pinned both `Frontend` and `SigilCore` `ClosedDeps`, pinned `≥ 20` `Exposes` entrypoints, and pinned that all 7 `design/*.sigil` files include `goal`, `state`, `logic`, `constraints`, `interface`, and `decisions` sections.
+- **Final R17 gate on live repo:**
+  1. `sigil fmt --check` — 7/7 unchanged.
+  2. `sigil test -- cargo test --workspace` — **807 passed, 0 failed**, 2 without a proof (ignored), 0 ambiguous.
+  3. `sigil check --strict` — `summary: 0 error(s), 0 warning(s), 0 info`; `rules: 3 proven / 0 open / 0 unrun / 0 refuted / 0 conflict`.
+  4. `cargo clippy --workspace --all-targets -- -D warnings` & `cargo fmt --all --check` — clean.

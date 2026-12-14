@@ -1,0 +1,4 @@
+{"kind":"Implements","comp":"Frontend","tag":"list workspace files","sym":"src/config.rs::walk","h":"82270c19"}
+{"kind":"Implements","comp":"Frontend","tag":"load config","sym":"src/config.rs::Config::load","h":"ed5c3cb2"}
+{"kind":"Implements","comp":"Frontend","tag":"load design","sym":"src/design.rs::Design::load","h":"a96c1412"}
+{"kind":"Implements","comp":"Frontend","tag":"owner of path","sym":"src/config.rs::Config::owner_of","h":"a038f534"}
