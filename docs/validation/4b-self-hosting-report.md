@@ -35,3 +35,16 @@ found.** `SigilCore` and `Vocab` have no outgoing layer edge into the engine.
 The reported SCCs sit inside one layer each: `base`/`challenge`/`kernel`/`weaken`
 and `evidence`/`store` in `Verification`, `extract/mod`/`cache` in `Extraction`,
 and three groups in `SigilCore`.
+
+## U2. Workspace config and ratchet freeze
+
+`sigil init` created `.sigil/`; the seven component entries
+(`strict: "ratchet"`, `exports: "boundary"`) and `files.exclude` (the five core
+defaults plus `tests/fixtures/**`, `tools/**`, `target/**`) were written into
+`.sigil/config.json`. `sigil ratchet --from-map` froze 556 exports and the
+layer import edges (Vocab 6, SigilCore 177, Frontend 30, Extraction 103,
+Verification 129, Commands 111, Cli 0). Config-only baseline:
+`sigil check --strict` reads `0 error(s), 0 warning(s), 0 info`; no
+`ConfigAmbiguousScope`, no `SIGIL_NESTED_CONFIG`, no unmanaged file;
+`cargo test --workspace` 798 passed, 0 failed (776 at 3B plus 4A's tests).
+Committed: `.sigil/config.json`, `.sigil/ratchet.lock`; `.sigil/cache/` ignored.

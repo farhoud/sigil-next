@@ -39,6 +39,32 @@ pub(crate) fn copy_tree(src: &Path, dst: &Path, skip_names: &[&str]) -> Result<(
     Ok(())
 }
 
+/// Copies a repository for the 4B authoring run: no VCS or build output, no `design/` at the root, no `*.sigil` file anywhere,
+/// and no `ir`, `bindings`, `answers` or `cache` under any `.sigil/` (so `config.json` and `ratchet.lock` stay).
+fn copy_repo_tree(src: &Path, dst: &Path, top: bool) -> Result<(), String> {
+    const STATE: [&str; 4] = ["ir", "bindings", "answers", "cache"];
+    std::fs::create_dir_all(dst).map_err(|e| format!("{}: {e}", dst.display()))?;
+    let in_sigil_dir = src.file_name().is_some_and(|n| n == ".sigil");
+    for entry in std::fs::read_dir(src).map_err(|e| format!("{}: {e}", src.display()))? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let name = entry.file_name().to_string_lossy().to_string();
+        let ft = entry.file_type().map_err(|e| e.to_string())?;
+        if ft.is_symlink() || matches!(name.as_str(), ".git" | "target" | "node_modules") || (top && ft.is_dir() && name == "design") {
+            continue;
+        }
+        if (in_sigil_dir && STATE.contains(&name.as_str())) || (ft.is_file() && name.ends_with(".sigil")) {
+            continue;
+        }
+        let (from, to) = (entry.path(), dst.join(&name));
+        if ft.is_dir() {
+            copy_repo_tree(&from, &to, false)?;
+        } else {
+            std::fs::copy(&from, &to).map_err(|e| format!("{} -> {}: {e}", from.display(), to.display()))?;
+        }
+    }
+    Ok(())
+}
+
 fn copy_tree_if_present(src: &Path, dst: &Path, skip_names: &[&str]) -> Result<(), String> {
     match std::fs::read_dir(src) {
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
@@ -121,6 +147,12 @@ pub fn prepare_stage(opts: &PrepareOpts) -> Result<(), String> {
             let abs_patch = std::fs::canonicalize(&patch_src).map_err(|e| format!("canonicalize {}: {e}", patch_src.display()))?;
             run_git(&opts.run_dir, &["apply", abs_patch.to_string_lossy().as_ref()])?;
         }
+        Stage::Selfhost => {
+            copy_repo_tree(&opts.fixture_dir, &opts.run_dir, true)?;
+            let brief_src = opts.brief_override.clone().unwrap_or_else(|| opts.fixture_dir.join("docs/validation/4b-layer-brief.md"));
+            copy_file_creating_parent(&brief_src, &opts.run_dir.join("brief.md"))?;
+            copy_file_creating_parent(&opts.skills_dir.join("sigil-author.md"), &opts.run_dir.join("skills/sigil-author.md"))?;
+        }
     }
 
     Ok(())
@@ -197,6 +229,67 @@ mod tests {
         assert!(!r3.join("gold").exists(), "Stage 3 must not expose gold/");
         assert!(r3.join(".sigil/ir/Demo.jsonl").exists());
         assert!(std::fs::read_to_string(r3.join("src/lib.rs")).unwrap().contains("tampered"));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn prepare_selfhost_drops_state_and_design_keeps_config_and_adds_skill_and_brief() {
+        let base = temp_dir("selfhost");
+        let repo = base.join("repo");
+        let skills = base.join("skills");
+        for d in
+            ["src", "crates/core/src", "tests", "design", ".git", "target", ".sigil/ir", ".sigil/bindings", ".sigil/answers", ".sigil/cache", "docs/validation"]
+        {
+            std::fs::create_dir_all(repo.join(d)).unwrap();
+        }
+        std::fs::create_dir_all(&skills).unwrap();
+        for (f, body) in [
+            ("src/lib.rs", "pub fn a() {}\n"),
+            ("crates/core/src/lib.rs", "pub fn c() {}\n"),
+            ("tests/t.rs", "#[test] fn t() {}\n"),
+            ("design/x.sigil", "component X { }\n"),
+            ("root.sigil", "component R { }\n"),
+            (".git/HEAD", "ref\n"),
+            ("target/junk", "x\n"),
+            (".sigil/config.json", "{}\n"),
+            (".sigil/ratchet.lock", "{}\n"),
+            (".sigil/ir/X.jsonl", "{}\n"),
+            (".sigil/bindings/X.jsonl", "{}\n"),
+            (".sigil/answers/X.jsonl", "{}\n"),
+            (".sigil/cache/.gitignore", "*\n"),
+            ("docs/validation/4b-layer-brief.md", "# brief\n"),
+        ] {
+            std::fs::write(repo.join(f), body).unwrap();
+        }
+        std::fs::write(skills.join("sigil-author.md"), "author\n").unwrap();
+        let brief = repo.join("docs/validation/4b-layer-brief.md");
+
+        let mtime = |p: &Path| std::fs::metadata(p).unwrap().modified().unwrap();
+        let before = (mtime(&repo.join("src/lib.rs")), mtime(&repo.join(".sigil/ir/X.jsonl")));
+
+        let run = base.join("run");
+        prepare_stage(&PrepareOpts {
+            stage: Stage::Selfhost,
+            fixture_dir: repo.clone(),
+            run_dir: run.clone(),
+            skills_dir: skills.clone(),
+            overlay_dir: None,
+            brief_override: Some(brief),
+            patch_override: None,
+            state_override: None,
+        })
+        .unwrap();
+
+        for gone in [".git", "target", "design", "root.sigil", ".sigil/ir", ".sigil/bindings", ".sigil/answers", ".sigil/cache"] {
+            assert!(!run.join(gone).exists(), "{gone} must not be in the copy");
+        }
+        for kept in ["src/lib.rs", "crates/core/src/lib.rs", "tests/t.rs", ".sigil/config.json", ".sigil/ratchet.lock", "skills/sigil-author.md", "brief.md"] {
+            assert!(run.join(kept).exists(), "{kept} must be in the copy");
+        }
+        assert_eq!(std::fs::read_to_string(run.join("brief.md")).unwrap(), "# brief\n");
+        assert_eq!(before, (mtime(&repo.join("src/lib.rs")), mtime(&repo.join(".sigil/ir/X.jsonl"))), "source repo untouched");
+        assert!(repo.join("design/x.sigil").exists() && repo.join(".sigil/ir/X.jsonl").exists());
 
         let _ = std::fs::remove_dir_all(&base);
     }

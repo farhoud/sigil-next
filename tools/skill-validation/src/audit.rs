@@ -11,6 +11,8 @@ pub enum Stage {
     Stage1,
     Stage2,
     Stage3,
+    /// 4B authoring run on the repository itself: drafts `design/` and syncs it; audited like Stage 2.
+    Selfhost,
 }
 
 impl Stage {
@@ -19,7 +21,8 @@ impl Stage {
             "1" | "stage1" => Ok(Stage::Stage1),
             "2" | "stage2" => Ok(Stage::Stage2),
             "3" | "stage3" => Ok(Stage::Stage3),
-            other => Err(format!("unknown stage `{other}` (expected stage1, stage2, or stage3)")),
+            "selfhost" => Ok(Stage::Selfhost),
+            other => Err(format!("unknown stage `{other}` (expected stage1, stage2, stage3, or selfhost)")),
         }
     }
 
@@ -28,6 +31,7 @@ impl Stage {
             Stage::Stage1 => "stage1",
             Stage::Stage2 => "stage2",
             Stage::Stage3 => "stage3",
+            Stage::Selfhost => "selfhost",
         }
     }
 }
@@ -223,7 +227,7 @@ fn audit_non_shell_call(stage: Stage, step: usize, tool_name: &str, input: &Valu
         if let Some(pat) = matches_forbidden_path(&p) {
             rep.violations.push(format!("step {step}: {tool_name} accessed forbidden path `{pat}` ({p})"));
         }
-        if matches!(stage, Stage::Stage2 | Stage::Stage3) && is_write_tool(tool_name) && is_under_sigil_dir(&p) {
+        if matches!(stage, Stage::Stage2 | Stage::Stage3 | Stage::Selfhost) && is_write_tool(tool_name) && is_under_sigil_dir(&p) {
             rep.violations.push(format!("step {step}: {tool_name} wrote under `.sigil/` ({p})"));
         }
     }
@@ -260,7 +264,7 @@ pub fn audit_log(stage: Stage, log: &ParsedLog) -> AuditReport {
         }
     }
 
-    if stage == Stage::Stage2 {
+    if matches!(stage, Stage::Stage2 | Stage::Selfhost) {
         if rep.apply_rounds > MAX_APPLY_ROUNDS {
             rep.violations.push(format!("apply rounds {} exceeded limit of {MAX_APPLY_ROUNDS}", rep.apply_rounds));
         }
@@ -444,5 +448,43 @@ mod tests {
             assert!(!rep.passed(), "{label} must fail audit: {rep:?}");
             assert!(rep.violations.iter().any(|v| v.contains("non-success status")), "{label}: {:?}", rep.violations);
         }
+    }
+
+    #[test]
+    fn selfhost_clean_log_passes_and_allows_design_writes_and_config_reads() {
+        let log = parse_log(&testdata("selfhost-clean.jsonl"));
+        let rep = audit_log(Stage::Selfhost, &log);
+        assert!(rep.passed(), "expected clean selfhost audit, got: {rep:?}");
+        assert_eq!(rep.apply_rounds, 1);
+        assert!(rep.last_pack_done);
+    }
+
+    #[test]
+    fn selfhost_read_of_ir_fails_even_when_pack_reaches_done() {
+        let log = parse_log(&testdata("selfhost-reads-ir.jsonl"));
+        let rep = audit_log(Stage::Selfhost, &log);
+        assert!(rep.last_pack_done);
+        assert!(!rep.passed(), "reading .sigil/ir must fail the selfhost audit");
+        assert!(rep.violations.iter().any(|v| v.contains(".sigil/ir")), "{:?}", rep.violations);
+    }
+
+    #[test]
+    fn selfhost_writes_under_sigil_dir_fail_but_design_writes_pass() {
+        let write = |path: &str| {
+            parse_log(&format!(
+                "{{\"type\":\"system\",\"subtype\":\"init\",\"model\":\"m\",\"tools\":[]}}\n{{\"type\":\"assistant\",\"message\":{{\"content\":[{{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"Write\",\"input\":{{\"file_path\":\"{path}\"}}}}]}}}}\n{{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"ok\"}}\n"
+            ))
+        };
+        assert!(audit_log(Stage::Selfhost, &write("design/extraction.sigil")).passed());
+        for forbidden in [".sigil/ratchet.lock", ".sigil/config.json"] {
+            let rep = audit_log(Stage::Selfhost, &write(forbidden));
+            assert!(!rep.passed(), "writing {forbidden} must fail the selfhost audit");
+        }
+    }
+
+    #[test]
+    fn selfhost_stage_parses() {
+        assert_eq!(Stage::parse("selfhost"), Ok(Stage::Selfhost));
+        assert_eq!(Stage::Selfhost.as_str(), "selfhost");
     }
 }

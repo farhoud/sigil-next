@@ -163,6 +163,7 @@ fn main() {
                     };
                     score_stage2_cli(&run_dir, &state_dir, &sigil_bin, &parsed, tier)
                 }
+                Stage::Selfhost => die("selfhost has no scorer: the pin tests, the engine and the architect's read judge the draft; use `audit`"),
                 Stage::Stage3 => {
                     let findings = a.val("--findings").map(PathBuf::from).unwrap_or_else(|| fixture_dir.join("gold/plants/findings.json"));
                     let mut pre_hash = a.val("--pre-hash");
