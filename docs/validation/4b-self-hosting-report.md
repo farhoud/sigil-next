@@ -107,3 +107,11 @@ Run on the executing machine in R17's order:
 - **Brief content:** the brief handed the agent the layers, the direction and the three tests (R10), so the run measures compile fidelity, compactness and discipline on real code, not discovery of the architecture.
 - **`LinkedTestUnrun` severity:** `Warn` under `sigil check`, `Err` under `--strict`; the copy checks in U4 used plain `check`.
 - **`SigilCore` expressed as `Forbids` ×5**, not `ClosedDeps` (accepted at approval; see U6).
+
+## Review findings carried forward (code review, focused: correctness + one local adversarial read)
+
+Receipt: run `20261214-110349-f689cdda`, `status: complete`, verdict *Ready with fixes*. The independent read was a local same-family subagent, not a cross-model peer (no outside route was authorized for sending the diff out of the session).
+
+- **Layer guard sees `use` imports only (P2, advisory, engine limit).** A fully-qualified `crate::kernel::X` in a type or expression, or a `#[path]` mod, crosses layers with no diagnostic (reproduced on a scratch copy; `use crate::sync::Pack;` in `src/kernel.rs` is caught). Fixing it means changing the Rust extractor, a 4B stop condition, so it is recorded, not worked around. The plant tests prove teeth for `use` edges only.
+- **Selfhost audit gaps (P2).** The Stage 2 audit does not see shell-redirect writes to `.sigil/config.json` or `.sigil/ratchet.lock`; for this run both files were diffed against the repository and are byte-identical. Before a rerun, add a post-run hash check of those two files. Applied in this branch: `prepare selfhost` no longer copies `tools/` or `tests/selfhost.rs` (they would hand a rerun the answer).
+- **Notes.** The committed `selfhost.toolcalls.jsonl` init event is hand-built from the subagent transcript, so isolation checks on it are vacuous. `tests/selfhost.rs` does not pin `ratchet.lock`; a `sigil ratchet --from-map` re-freeze is accepted silently. Proofs are machine-local and the gate has no CI wiring.

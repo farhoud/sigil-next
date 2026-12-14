@@ -40,7 +40,10 @@ pub(crate) fn copy_tree(src: &Path, dst: &Path, skip_names: &[&str]) -> Result<(
 }
 
 /// Root entries the authoring agent must not see: a prior design, the plans and reports that describe the expected answer, and local agent settings.
-const SELFHOST_TOP_SKIP: [&str; 5] = ["design", "docs", ".claude", "PROGRESS.md", "VALIDATION_REPORT.md"];
+const SELFHOST_TOP_SKIP: [&str; 6] = ["design", "docs", ".claude", "tools", "PROGRESS.md", "VALIDATION_REPORT.md"];
+
+/// `tests/` files that pin the expected design and would hand the agent the answer.
+const SELFHOST_TESTS_SKIP: [&str; 1] = ["selfhost.rs"];
 
 /// Copies a repository for the 4B authoring run: no VCS or build output, none of `SELFHOST_TOP_SKIP` at the root, no `*.sigil` file anywhere,
 /// and no `ir`, `bindings`, `answers` or `cache` under any `.sigil/` (so `config.json` and `ratchet.lock` stay).
@@ -56,6 +59,9 @@ fn copy_repo_tree(src: &Path, dst: &Path, top: bool) -> Result<(), String> {
             continue;
         }
         if (in_sigil_dir && STATE.contains(&name.as_str())) || (ft.is_file() && name.ends_with(".sigil")) {
+            continue;
+        }
+        if ft.is_file() && src.file_name().is_some_and(|n| n == "tests") && SELFHOST_TESTS_SKIP.contains(&name.as_str()) {
             continue;
         }
         let (from, to) = (entry.path(), dst.join(&name));
@@ -241,9 +247,20 @@ mod tests {
         let base = temp_dir("selfhost");
         let repo = base.join("repo");
         let skills = base.join("skills");
-        for d in
-            ["src", "crates/core/src", "tests", "design", ".git", "target", ".sigil/ir", ".sigil/bindings", ".sigil/answers", ".sigil/cache", "docs/validation"]
-        {
+        for d in [
+            "src",
+            "crates/core/src",
+            "tests",
+            "tools",
+            "design",
+            ".git",
+            "target",
+            ".sigil/ir",
+            ".sigil/bindings",
+            ".sigil/answers",
+            ".sigil/cache",
+            "docs/validation",
+        ] {
             std::fs::create_dir_all(repo.join(d)).unwrap();
         }
         std::fs::create_dir_all(&skills).unwrap();
@@ -251,6 +268,8 @@ mod tests {
             ("src/lib.rs", "pub fn a() {}\n"),
             ("crates/core/src/lib.rs", "pub fn c() {}\n"),
             ("tests/t.rs", "#[test] fn t() {}\n"),
+            ("tests/selfhost.rs", "// expected design\n"),
+            ("tools/x.txt", "x\n"),
             ("design/x.sigil", "component X { }\n"),
             ("root.sigil", "component R { }\n"),
             (".git/HEAD", "ref\n"),
@@ -284,7 +303,9 @@ mod tests {
         })
         .unwrap();
 
-        for gone in [".git", "target", "design", "docs", "root.sigil", ".sigil/ir", ".sigil/bindings", ".sigil/answers", ".sigil/cache"] {
+        for gone in
+            [".git", "target", "design", "docs", "tools", "tests/selfhost.rs", "root.sigil", ".sigil/ir", ".sigil/bindings", ".sigil/answers", ".sigil/cache"]
+        {
             assert!(!run.join(gone).exists(), "{gone} must not be in the copy");
         }
         for kept in ["src/lib.rs", "crates/core/src/lib.rs", "tests/t.rs", ".sigil/config.json", ".sigil/ratchet.lock", "skills/sigil-author.md", "brief.md"] {
