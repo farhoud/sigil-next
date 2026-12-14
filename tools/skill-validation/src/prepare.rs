@@ -39,7 +39,10 @@ pub(crate) fn copy_tree(src: &Path, dst: &Path, skip_names: &[&str]) -> Result<(
     Ok(())
 }
 
-/// Copies a repository for the 4B authoring run: no VCS or build output, no `design/` at the root, no `*.sigil` file anywhere,
+/// Root entries the authoring agent must not see: a prior design, the plans and reports that describe the expected answer, and local agent settings.
+const SELFHOST_TOP_SKIP: [&str; 5] = ["design", "docs", ".claude", "PROGRESS.md", "VALIDATION_REPORT.md"];
+
+/// Copies a repository for the 4B authoring run: no VCS or build output, none of `SELFHOST_TOP_SKIP` at the root, no `*.sigil` file anywhere,
 /// and no `ir`, `bindings`, `answers` or `cache` under any `.sigil/` (so `config.json` and `ratchet.lock` stay).
 fn copy_repo_tree(src: &Path, dst: &Path, top: bool) -> Result<(), String> {
     const STATE: [&str; 4] = ["ir", "bindings", "answers", "cache"];
@@ -49,7 +52,7 @@ fn copy_repo_tree(src: &Path, dst: &Path, top: bool) -> Result<(), String> {
         let entry = entry.map_err(|e| e.to_string())?;
         let name = entry.file_name().to_string_lossy().to_string();
         let ft = entry.file_type().map_err(|e| e.to_string())?;
-        if ft.is_symlink() || matches!(name.as_str(), ".git" | "target" | "node_modules") || (top && ft.is_dir() && name == "design") {
+        if ft.is_symlink() || matches!(name.as_str(), ".git" | "target" | "node_modules") || (top && SELFHOST_TOP_SKIP.contains(&name.as_str())) {
             continue;
         }
         if (in_sigil_dir && STATE.contains(&name.as_str())) || (ft.is_file() && name.ends_with(".sigil")) {
@@ -281,7 +284,7 @@ mod tests {
         })
         .unwrap();
 
-        for gone in [".git", "target", "design", "root.sigil", ".sigil/ir", ".sigil/bindings", ".sigil/answers", ".sigil/cache"] {
+        for gone in [".git", "target", "design", "docs", "root.sigil", ".sigil/ir", ".sigil/bindings", ".sigil/answers", ".sigil/cache"] {
             assert!(!run.join(gone).exists(), "{gone} must not be in the copy");
         }
         for kept in ["src/lib.rs", "crates/core/src/lib.rs", "tests/t.rs", ".sigil/config.json", ".sigil/ratchet.lock", "skills/sigil-author.md", "brief.md"] {
