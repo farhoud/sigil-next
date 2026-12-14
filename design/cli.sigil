@@ -1,0 +1,14 @@
+component Cli {
+  goal {
+    The binary entry point that dispatches verbs to commands.
+  }
+
+  constraints {
+    *layer stack* The seven layers Vocab, SigilCore, Frontend, Extraction,
+    Verification, Commands and Cli form one stack with no cycle between them.
+  }
+
+  interface {
+    *entry surface* Cli offers the verbs of the binary to users.
+  }
+}

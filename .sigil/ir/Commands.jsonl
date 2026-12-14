@@ -1,0 +1,2 @@
+{"key":"constraints:~:6fb40992","sha":"6fb4099298478046","facts":[{"Forbids":{"subject":"Commands","target":{"Comp":"Cli"},"declared_in":"Commands"}}]}
+{"key":"interface:~:e5ddf65d","sha":"e5ddf65d038a7df7","facts":[],"unformalized":"background_prose"}

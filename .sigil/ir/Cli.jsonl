@@ -1,0 +1,2 @@
+{"key":"constraints:~:47b785e0","sha":"47b785e0f7a7ff89","facts":[{"Acyclic":{"over":["Vocab","SigilCore","Frontend","Extraction","Verification","Commands","Cli"],"declared_in":"Cli"}}]}
+{"key":"interface:~:e13c8ec0","sha":"e13c8ec0858fea68","facts":[],"unformalized":"background_prose"}

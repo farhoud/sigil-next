@@ -1,0 +1,17 @@
+component SigilCore {
+  goal {
+    The vendored language core: parse, resolve and format designs.
+  }
+
+  constraints {
+    *core independence* SigilCore depends on nothing in the engine: not on
+    Frontend, Extraction, Verification, Commands or Cli.
+
+    *core cycles* Cycles inside SigilCore are allowed.
+  }
+
+  interface {
+    *language surface* SigilCore offers parsing, tag resolution and formatting of
+    designs to the layers above it.
+  }
+}

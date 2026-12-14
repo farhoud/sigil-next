@@ -1,0 +1,3 @@
+{"key":"constraints:~:2875ebbf","sha":"2875ebbfe4478231","facts":[{"Forbids":{"subject":"SigilCore","target":{"Comp":"Frontend"},"declared_in":"SigilCore"}},{"Forbids":{"subject":"SigilCore","target":{"Comp":"Extraction"},"declared_in":"SigilCore"}},{"Forbids":{"subject":"SigilCore","target":{"Comp":"Verification"},"declared_in":"SigilCore"}},{"Forbids":{"subject":"SigilCore","target":{"Comp":"Commands"},"declared_in":"SigilCore"}},{"Forbids":{"subject":"SigilCore","target":{"Comp":"Cli"},"declared_in":"SigilCore"}}]}
+{"key":"constraints:~:a9765fb6","sha":"a9765fb6f5a99843","facts":[],"unformalized":"background_prose"}
+{"key":"interface:~:85c98f0d","sha":"85c98f0d379d8964","facts":[],"unformalized":"background_prose"}

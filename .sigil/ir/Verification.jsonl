@@ -1,0 +1,5 @@
+{"key":"constraints:~:10b04154","sha":"10b04154dab41ac1","facts":[],"unformalized":"background_prose"}
+{"key":"constraints:~:6755780b","sha":"6755780b6e0494f2","facts":[{"Forbids":{"subject":"Verification","target":{"Comp":"Commands"},"declared_in":"Verification"}},{"Forbids":{"subject":"Verification","target":{"Comp":"Cli"},"declared_in":"Verification"}}]}
+{"key":"constraints:~:cd5dbf8b","sha":"cd5dbf8b8338e602","facts":[{"Rule":{"id":"r_diagnostic_coverage","tag":"diagnostic coverage","summary":"Every gated diagnostic has a triggering test."}}]}
+{"key":"constraints:~:e38ea371","sha":"e38ea3713eded008","facts":[{"Rule":{"id":"r_weakening_report","tag":"weakening report","summary":"A loosened config setting is reported as weakening against the base."}}]}
+{"key":"interface:~:aea2286d","sha":"aea2286dca43655d","facts":[],"unformalized":"background_prose"}

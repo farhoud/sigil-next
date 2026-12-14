@@ -1,0 +1,22 @@
+component Verification {
+  goal {
+    The checking engine: kernel, base snapshots, challenges, weakening, store and
+    evidence.
+  }
+
+  constraints {
+    *verification direction* Verification never depends on Commands or Cli.
+
+    *verification cycles* Cycles inside Verification are allowed.
+
+    *diagnostic coverage* Every gated diagnostic has a triggering test.
+
+    *weakening report* A loosened config setting is reported as weakening against
+    the base.
+  }
+
+  interface {
+    *checking surface* Verification offers checks, weakening reports and evidence
+    to the layers above it.
+  }
+}

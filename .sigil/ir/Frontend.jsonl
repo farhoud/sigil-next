@@ -1,0 +1,2 @@
+{"key":"constraints:~:2efb9396","sha":"2efb9396bcbe2f2a","facts":[{"ClosedDeps":{"subject":"Frontend","declared_in":"Frontend"}},{"Allows":{"subject":"Frontend","target":{"Comp":"SigilCore"},"declared_in":"Frontend"}}]}
+{"key":"interface:~:def8e66b","sha":"def8e66b19bc1c32","facts":[],"unformalized":"background_prose"}

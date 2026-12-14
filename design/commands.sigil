@@ -1,0 +1,14 @@
+component Commands {
+  goal {
+    The command modules and the test runner behind the CLI verbs.
+  }
+
+  constraints {
+    *commands direction* Commands never depends on Cli.
+  }
+
+  interface {
+    *command surface* Commands offers one module per verb, and the test runner, to
+    the binary.
+  }
+}

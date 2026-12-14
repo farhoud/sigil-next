@@ -1,0 +1,3 @@
+{"key":"constraints:~:102307ab","sha":"102307ab0752b247","facts":[{"Forbids":{"subject":"Extraction","target":{"Comp":"Verification"},"declared_in":"Extraction"}},{"Forbids":{"subject":"Extraction","target":{"Comp":"Commands"},"declared_in":"Extraction"}},{"Forbids":{"subject":"Extraction","target":{"Comp":"Cli"},"declared_in":"Extraction"}}]}
+{"key":"constraints:~:14b9f124","sha":"14b9f124c1ab69f5","facts":[{"Rule":{"id":"r_neutral_facts","tag":"neutral facts","summary":"Consumers read only neutral facts and the resolver table, never a language module or the parser."}}]}
+{"key":"interface:~:d4e6a213","sha":"d4e6a213a0f1c92d","facts":[],"unformalized":"background_prose"}

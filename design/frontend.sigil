@@ -1,0 +1,14 @@
+component Frontend {
+  goal {
+    The adapter that reads the workspace config and design for the engine.
+  }
+
+  constraints {
+    *frontend deps* Frontend depends only on SigilCore.
+  }
+
+  interface {
+    *workspace surface* Frontend offers the workspace config and the design as the
+    engine reads them.
+  }
+}

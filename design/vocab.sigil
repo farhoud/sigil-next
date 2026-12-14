@@ -1,0 +1,15 @@
+component Vocab {
+  goal {
+    Shared vocabulary every layer may use: severity, diagnostics and hashing.
+  }
+
+  constraints {
+    *shared vocabulary* Vocab is a kernel: any layer may use it without declaring a
+    dependency on it.
+  }
+
+  interface {
+    *vocabulary surface* Vocab offers severity levels, diagnostic codes and content
+    hashing to all layers.
+  }
+}

@@ -1,0 +1,18 @@
+component Extraction {
+  goal {
+    Turns source files into neutral facts and resolves imports per language.
+  }
+
+  constraints {
+    *extraction direction* Extraction never depends on Verification, Commands or
+    Cli.
+
+    *neutral facts* Consumers of extraction read only neutral facts and the
+    resolver table, never a language module or the parser.
+  }
+
+  interface {
+    *fact surface* Extraction offers neutral facts and resolved imports to the
+    layers above it.
+  }
+}

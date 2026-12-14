@@ -1,0 +1,2 @@
+{"kind":"ImplementsRule","comp":"Extraction","rule":"r_neutral_facts","sym":"src/extract/mod.rs::FileFacts","h":"0702a506"}
+{"kind":"TestedBy","comp":"Extraction","rule":"r_neutral_facts","test":"tests/extraction_boundary.rs::consumers_name_no_language_module_or_parser"}
