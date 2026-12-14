@@ -187,11 +187,11 @@ Run `sigil <command> --help` for full options on any subcommand (`init`, `map`, 
 
 ## 4. Documentation & Repository Layout
 
+- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — How Sigil works today (7-layer architecture, pipelines, state layout, verification laws, and v0.1.0 limits).
 - [`design/`](design/) — Sigil's own 7-layer self-hosting `.sigil` specs (`Vocab`, `SigilCore`, `Frontend`, `Extraction`, `Verification`, `Commands`, `Cli`).
 - [`skills/`](skills/) — Agent skills (`sigil-author`, `sigil-review`).
 - [`docs/PROBLEM.md`](docs/PROBLEM.md) — Problem statement and 4-pillar focus.
-- [`docs/DESIGN.md`](docs/DESIGN.md) — Architecture, semantics, and CLI contract.
-- [`docs/OLOG.md`](docs/OLOG.md) — Formal domain model and verification laws.
+- [`docs/DESIGN.md`](docs/DESIGN.md) & [`docs/OLOG.md`](docs/OLOG.md) — Historical design spec and formal domain model.
 - [`docs/PROGRESS.md`](docs/PROGRESS.md) — Phase-by-phase delivery ledger and evidence.
 - [`docs/validation/`](docs/validation/) — Blind multi-model skill validation and self-hosting dogfood reports.
 - [`docs/plans/`](docs/plans/) — Implementation plans across Phases 1–4.
