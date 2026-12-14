@@ -3,6 +3,12 @@
   "displayName": "Sigil",
   "version": "0.1.0",
   "description": "Compact architectural specs (.sigil), zero-drift contract verification, and post-session erosion review.",
+  "author": {
+    "name": "Farhoud",
+    "url": "https://github.com/farhoud"
+  },
+  "homepage": "https://github.com/farhoud/sigil-next",
+  "repository": "https://github.com/farhoud/sigil-next",
   "suggestedPrompts": [
     "Author .sigil specs for this repository and sync them to IR and bindings",
     "Run a read-only Sigil post-session review against HEAD",

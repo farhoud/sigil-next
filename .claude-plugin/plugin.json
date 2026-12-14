@@ -3,8 +3,10 @@
   "version": "0.1.0",
   "description": "Compact architectural specs (.sigil), zero-drift contract verification, and post-session erosion review.",
   "author": {
-    "name": "Sigil"
+    "name": "Farhoud"
   },
+  "homepage": "https://github.com/farhoud/sigil-next",
+  "repository": "https://github.com/farhoud/sigil-next",
   "license": "MIT",
   "keywords": [
     "architecture",

@@ -23,7 +23,7 @@ Ran green 3× in parallel and 1× serially (`--test-threads=1`); ~3.3 s wall. Th
 | 5 | `test_tpath_promotion_and_intra_union` | PASS | `CompA→util→CompB`: 3 `ForbiddenDependency` (TComp + two TPath) via the *unmanaged* file, **identical 3 after promoting `util` to a component**; breaking the chain clears them. `export {f} from './impl'` (same comp) is explained by the binding on `impl.ts::f` and satisfies `Exposes` when bound at the alias; `export {g} from '../b/g'` (cross-comp) → `UnexplainedExport` despite CompB binding `g`. |
 | 6 | `test_sync_budget_autoheal_and_per_item_toctou` | PASS | Whole-slotted first pack **3,874 est. tokens** (49 handles, 121 remaining; 3 packs total for 170 facets). Renaming `submitBookingRequest`→`submitRequest`: `BrokenBinding` before, `healed 1` after, binding rewritten, **0 LLM calls** (binary has no client). Mid-flight edit of `booking.ts`: `{"committed":["f1".."f5","b3"],"PackStale":["b1"]}` — only the stale handle rejected. |
 
-Ground truth used: the upstream `sigil` binary (`/Users/farhoud/.deno/bin/sigil`). Per-facet inline Tag definitions match upstream on **198/198** facets;
+Ground truth used: the upstream `sigil` binary. Per-facet inline Tag definitions match upstream on **198/198** facets;
 differential runs on 8 mutations (missing goal, duplicate Tag, unknown import, unclosed `*`, cross-line tag, section order, import cycle, unused import)
 agree with upstream on error *category and count* (names differ). One real gap: duplicate Tag definition — upstream also cascades
 `UNRESOLVED_IMPORTED_TAG` to importers; fixed in the spike.

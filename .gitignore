@@ -1,1 +1,4 @@
 target/
+tools/skill-validation/target/
+.sigil/cache/
+.DS_Store

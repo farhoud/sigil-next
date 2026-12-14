@@ -62,7 +62,7 @@ When a component's configured `scope` matches zero files on disk (or `--design-o
 
 ### Pure Frontend Crate Boundary (`crates/sigil-core`)
 
-Rather than maintaining a hand-rolled regex parser alongside upstream Sigil, `sigil-v2` vendors upstream Apache-2.0 `packages/core` as a workspace crate (`crates/sigil-core/`, keeping its `LICENSE` intact and leaving `/Users/farhoud/Workspace/sigil/` untouched).
+Rather than maintaining a hand-rolled regex parser alongside upstream Sigil, `sigil-v2` vendors upstream Apache-2.0 `packages/core` as a workspace crate (`crates/sigil-core/`, keeping its `LICENSE` intact and leaving the sibling upstream checkout untouched).
 - **Strict Boundary:** `crates/sigil-core` owns `.sigil` lexing/parsing, tokenized tag resolution, formatting (`sigil fmt`), upstream `SIGIL_*` diagnostics, and `.sigil/config.json` loading — with **zero** v2 kernel, IR, or tree-sitter dependencies (`serde`, `serde_json`, `regex` only), keeping compilation fast and preserving clean reuse for a future LSP.
 
 ### `.sigil` Syntax (Sigil 0.9.0 Block Grammar)

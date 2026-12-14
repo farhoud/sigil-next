@@ -5,9 +5,12 @@ resolver = "2"
 
 [package]
 name = "sigil"
-version = "0.1.0-dev"
+version = "0.1.0"
 edition = "2021"
-description = "Sigil v2 validation spike (DESIGN.md v0.3 / OLOG.md v0.3)"
+license = "MIT"
+description = "Compact architectural contracts (.sigil) and deterministic zero-drift verification for TypeScript, Rust, and Python"
+homepage = "https://github.com/farhoud/sigil-next"
+repository = "https://github.com/farhoud/sigil-next"
 
 [lib]
 name = "sigil"
