@@ -50,7 +50,7 @@ pub fn copy_filtered(from: &Path, to: &Path) {
 /// Copy the repository into a temp workspace keeping `design/` and the committed `.sigil/` state (`config.json`, `ratchet.lock`,
 /// `ir/`, `bindings/`), so the copy checks against the repository's own contract. Skips `.git`, `target`, `node_modules`,
 /// `.sigil/cache` (no proofs, no cache carry over) and symlinks. `copy_filtered` cannot serve here: it strips `design/` and `.sigil`.
-pub fn selfhost_copy(tag: &str) -> Ws {
+pub fn selfhost_copy(tag: &str) -> SelfhostWs {
     fn rec(from: &Path, to: &Path, in_sigil: bool) {
         std::fs::create_dir_all(to).unwrap();
         for e in std::fs::read_dir(from).unwrap().flatten() {
@@ -70,7 +70,7 @@ pub fn selfhost_copy(tag: &str) -> Ws {
     let root = std::env::temp_dir().join(format!("sigil-selfhost-{}-{tag}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     rec(Path::new(env!("CARGO_MANIFEST_DIR")), &root, false);
-    Ws { root }
+    SelfhostWs(Ws { root })
 }
 
 /// Every file under `root` as `(relative path, mtime)`, skipping what `copy_filtered` skips.
@@ -127,6 +127,22 @@ pub fn files_ws(tag: &str, files: &[(&str, &str)]) -> Ws {
         ws.write(p, t);
     }
     ws
+}
+
+/// A `selfhost_copy` workspace: a whole-repository copy, removed when the test ends so reruns do not pile them up.
+pub struct SelfhostWs(Ws);
+
+impl std::ops::Deref for SelfhostWs {
+    type Target = Ws;
+    fn deref(&self) -> &Ws {
+        &self.0
+    }
+}
+
+impl Drop for SelfhostWs {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0.root);
+    }
 }
 
 impl Ws {

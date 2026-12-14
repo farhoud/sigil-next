@@ -8,7 +8,6 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 const LAYERS: [&str; 7] = ["Vocab", "SigilCore", "Frontend", "Extraction", "Verification", "Commands", "Cli"];
-const DESIGN_FILES: [&str; 7] = ["vocab", "sigilcore", "frontend", "extraction", "verification", "commands", "cli"];
 const RULE_TESTS: [&str; 3] = [
     "tests/extraction_boundary.rs::consumers_name_no_language_module_or_parser",
     "tests/diagnostics.rs::every_gated_diagnostic_has_a_ledger_entry_naming_an_existing_test",
@@ -42,21 +41,21 @@ fn jsonl(rel: &str) -> Vec<Value> {
     std::fs::read_to_string(repo().join(rel)).unwrap_or_else(|e| panic!("{rel}: {e}")).lines().map(|l| serde_json::from_str(l).unwrap()).collect()
 }
 
-/// Every fact of every committed IR row, as `(component file stem, fact)`.
-fn facts() -> Vec<(String, Value)> {
+/// Every fact of every committed IR row.
+fn facts() -> Vec<Value> {
     let mut out = vec![];
     for layer in LAYERS {
         for row in jsonl(&format!(".sigil/ir/{layer}.jsonl")) {
             for f in row["facts"].as_array().cloned().unwrap_or_default() {
-                out.push((layer.to_string(), f));
+                out.push(f);
             }
         }
     }
     out
 }
 
-fn of_kind(kind: &str) -> Vec<(String, Value)> {
-    facts().into_iter().filter_map(|(c, f)| f.get(kind).cloned().map(|b| (c, b))).collect()
+fn of_kind(kind: &str) -> Vec<Value> {
+    facts().into_iter().filter_map(|f| f.get(kind).cloned()).collect()
 }
 
 /// `spec: N facets, M lines across K components` -> `(facets, lines)`.
@@ -150,22 +149,22 @@ fn committed_config_is_seven_layers_with_the_agreed_scopes_and_excludes() {
 #[test]
 fn committed_ir_holds_the_layer_rules_and_no_claims() {
     let forbids: BTreeSet<(String, String)> =
-        of_kind("Forbids").into_iter().map(|(_, f)| (f["subject"].as_str().unwrap().into(), f["target"]["Comp"].as_str().unwrap().into())).collect();
+        of_kind("Forbids").into_iter().map(|f| (f["subject"].as_str().unwrap().into(), f["target"]["Comp"].as_str().unwrap().into())).collect();
     assert_eq!(forbids, FORBIDS.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect(), "the downward-only Forbids pairs");
 
     let acyclic = of_kind("Acyclic");
     assert_eq!(acyclic.len(), 1, "one Acyclic claim");
-    let over: BTreeSet<&str> = acyclic[0].1["over"].as_array().unwrap().iter().map(|s| s.as_str().unwrap()).collect();
+    let over: BTreeSet<&str> = acyclic[0]["over"].as_array().unwrap().iter().map(|s| s.as_str().unwrap()).collect();
     assert_eq!(over, LAYERS.iter().copied().collect::<BTreeSet<_>>(), "Acyclic spans all seven layers");
 
     let kernel = of_kind("Kernel");
     assert_eq!(kernel.len(), 1);
-    assert_eq!(kernel[0].1["comp"], "Vocab");
+    assert_eq!(kernel[0]["comp"], "Vocab");
 
-    let closed: Vec<String> = of_kind("ClosedDeps").into_iter().map(|(_, f)| f["subject"].as_str().unwrap().into()).collect();
+    let closed: Vec<String> = of_kind("ClosedDeps").into_iter().map(|f| f["subject"].as_str().unwrap().into()).collect();
     assert_eq!(closed, ["Frontend"], "Frontend is closed; SigilCore is kept clean by Forbids");
     let allows: Vec<(String, String)> =
-        of_kind("Allows").into_iter().map(|(_, f)| (f["subject"].as_str().unwrap().into(), f["target"]["Comp"].as_str().unwrap().into())).collect();
+        of_kind("Allows").into_iter().map(|f| (f["subject"].as_str().unwrap().into(), f["target"]["Comp"].as_str().unwrap().into())).collect();
     assert_eq!(allows, [("Frontend".to_string(), "SigilCore".to_string())]);
 
     assert!(of_kind("Claim").is_empty(), "no per-export Claim (KD3)");
@@ -173,7 +172,7 @@ fn committed_ir_holds_the_layer_rules_and_no_claims() {
 
 #[test]
 fn every_rule_is_bound_to_one_of_the_three_existing_tests() {
-    let rules: Vec<String> = of_kind("Rule").into_iter().map(|(_, f)| f["id"].as_str().unwrap().into()).collect();
+    let rules: Vec<String> = of_kind("Rule").into_iter().map(|f| f["id"].as_str().unwrap().into()).collect();
     assert_eq!(rules.len(), 3, "exactly the three test-backed rules: {rules:?}");
     let mut tested: Vec<(String, String)> = vec![];
     for layer in LAYERS {
@@ -212,7 +211,7 @@ fn design_files_are_the_seven_layers_and_no_other_sigil_file_is_in_the_design() 
         }
     }
     walk(repo(), repo(), &mut found);
-    let want: BTreeSet<PathBuf> = DESIGN_FILES.iter().map(|f| PathBuf::from(format!("design/{f}.sigil"))).collect();
+    let want: BTreeSet<PathBuf> = LAYERS.iter().map(|l| PathBuf::from(format!("design/{}.sigil", l.to_lowercase()))).collect();
     assert_eq!(found, want, "the design is exactly design/<layer>.sigil for the seven layers");
 }
 
