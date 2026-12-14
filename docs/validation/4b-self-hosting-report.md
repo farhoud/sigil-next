@@ -78,3 +78,32 @@ Committed: `.sigil/config.json`, `.sigil/ratchet.lock`; `.sigil/cache/` ignored.
 - **Accepted deviation from KTD1/KTD7:** `SigilCore`'s "depends on nothing in the engine" compiled to five `Forbids` (`Frontend`, `Extraction`, `Verification`, `Commands`, `Cli`) rather than `ClosedDeps`. `ClosedDeps` would also have blocked any new non-kernel dependency; the five `Forbids` cover every engine layer, and the ratchet lock's frozen edges (`SigilCore` has none) is the second line of defense. U7 pins the contract as drafted: 11 `Forbids` (5 + 3 + 2 + 1), `ClosedDeps` + `Allows SigilCore` on `Frontend`, no `ClosedDeps` on `SigilCore`.
 - **Install:** `design/`, `.sigil/ir/` and `.sigil/bindings/` copied from the throwaway copy into the repository. In the repository: `sigil fmt --check` clean (7 unchanged), `sigil sync --pack` `this pack: 0 handles | healed 0`, `sigil check --strict` 3 `LinkedTestUnrun` Err only (expected: no `sigil test` run yet; U8 runs it). No apply round was needed in the repository: state is portable between identical trees (KTD8).
 - **Committed set:** `design/*.sigil`, `.sigil/ir/*.jsonl`, `.sigil/bindings/*.jsonl` (plus `.sigil/config.json` and `.sigil/ratchet.lock` from U2); nothing under `.sigil/cache/`, no `.sigil/answers/`.
+
+## U5. Conditional skill fix
+
+Skipped. The run passed its audit, converged in one facts round with 0 rejections, and the draft is within budget. The five clarity observations under U4 are not R12 failures (no fabricated target, bloat, hand-edit attempt or non-convergence), so `skills/sigil-author.md` is unchanged.
+
+## U7. Contract pin and teeth tests
+
+`tests/selfhost.rs` (9 tests) and `selfhost_copy` in `tests/common/mod.rs`. Shape: config (seven components, scopes, `strict: "ratchet"`, `exports: "boundary"`, excludes), IR (11 `Forbids`, one `Acyclic` over all seven, `Kernel` on `Vocab`, `ClosedDeps` + `Allows SigilCore` on `Frontend` only, no `Claim`), three `Rule`s each with a `TestedBy` from the agreed ids (each test function exists), exactly `design/<layer>.sigil` ×7 and no other `*.sigil` outside excluded trees, and the budget function (250 lines / 40 facets) on synthetic counts and on the repository's `sigil brief`. Teeth on a copy: plant 1 (`src/extract/mod.rs` gains `use crate::kernel::World;`) gives `ForbiddenDependency` at `Extraction` naming `src/kernel.rs`, a `DependencyCycle` Err naming `Extraction` and `Verification`, and `ClosedWorldViolation`; plant 2 (`src/design.rs` gains `use crate::extract::FileFacts;`) gives a `DependencyCycle` Err naming `Extraction` and `Frontend` with `ForbiddenDependency` absent, so the `Acyclic` claim has its own teeth; the control copy has no Err other than three `LinkedTestUnrun`. All nine passed on first run against the committed state; the plant tests were not observed red beforehand (the committed contract already existed), but the control copy shows the same edits are clean without the plant.
+
+## U8. Gate and close-out
+
+Run on the executing machine in R17's order:
+
+1. `sigil fmt --check` — clean (7 files unchanged).
+2. `sigil test -- cargo test --workspace` — `sigil test: 807 passed, 0 failed, 2 without a proof (skipped, ignored or partly run), 0 ambiguous, 0 results matched no indexed test`.
+3. `sigil check --strict` — `summary: 0 error(s), 0 warning(s), 0 info`; `rules: 3 proven / 0 open / 0 unrun / 0 refuted / 0 conflict`; exit 0.
+
+**AE2** (throwaway copy of the tree with the real proofs): appending `fn ae2_probe() {}` to `tests/extraction_boundary.rs` and running `sigil check --strict` gave `Err LinkedTestUnrun Extraction:r_neutral_facts`, `summary: 1 error(s)`, `rules: 2 proven / 0 open / 1 unrun`, exit 1. A first attempt that appended only a trailing comment did not stale the proof (the proof tracks code, not comment text), so the recorded step uses a code line.
+
+**Teeth** (U7): both plants and the control are green in `cargo test --test selfhost`. The committed tree was never changed by the plants or by AE2.
+
+**Workspace:** `cargo test --workspace` 807 passed, 0 failed (798 before this phase's code + 9 `selfhost`); `cargo clippy --workspace --all-targets -- -D warnings` and `cargo fmt --all --check` clean; `tools/skill-validation`: 25 tests, fmt and clippy clean. No expectation in any pre-existing test was edited (AE5); `tests/stress.rs` unchanged and green.
+
+## Findings and notes
+
+- **Run recipe deviation (R9):** the plan's headless `sonnet` ran as a Claude Code subagent in the session (architect-directed) after the Antigravity route hit a quota error. A subagent is instructed, not sandboxed, so confinement rests on the audit and the commands in the tool-call log, not on `agy --sandbox`.
+- **Brief content:** the brief handed the agent the layers, the direction and the three tests (R10), so the run measures compile fidelity, compactness and discipline on real code, not discovery of the architecture.
+- **`LinkedTestUnrun` severity:** `Warn` under `sigil check`, `Err` under `--strict`; the copy checks in U4 used plain `check`.
+- **`SigilCore` expressed as `Forbids` ×5**, not `ClosedDeps` (accepted at approval; see U6).

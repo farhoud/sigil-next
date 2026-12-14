@@ -1,8 +1,8 @@
 # Sigil v2 Implementation Progress
 
 **Spec Baseline:** [DESIGN.md](./DESIGN.md) v0.6 · [OLOG.md](./OLOG.md) v0.6 · [PROBLEM.md](./PROBLEM.md) (v0.6) · [VALIDATION_REPORT.md](./VALIDATION_REPORT.md)  
-**Current Stage:** Phase 1A, 1B, Phase 2 (2A, 2B, 2C), Phase 3 (3A, 3B), and **Phase 4A Done** (797 workspace tests green, 2 ignored, plus 16 standalone `skillval` tests, clippy `-D warnings` & `cargo fmt` clean; 7/7 blind held-out matrix runs pass on `meterline`); **Phase 4B Planned & Reviewed** — ready for self-hosting dogfood  
-**Last Updated:** 2026-12-11
+**Current Stage:** Phase 1A, 1B, Phase 2 (2A, 2B, 2C), Phase 3 (3A, 3B), **Phase 4A Done** (7/7 blind held-out matrix runs pass on `meterline`) and **Phase 4B Done** (`sigil-v2` is self-hosted: 7 layers, `Acyclic`, `Kernel`, 3 `Proven` rules; 807 workspace tests green, plus 25 standalone `skillval` tests, clippy `-D warnings` & `cargo fmt` clean)  
+**Last Updated:** 2026-12-14
 
 > **Update Protocol:** Check off `[x]` only after code + tests land and pass `cargo test` and `cargo clippy --all-targets -- -D warnings`. Record exact test counts and command evidence in the [Session Log](#session-log).
 
@@ -21,7 +21,7 @@
 | **Phase 3A** | Remove `catch_swallow`/`ChallengeOpen`, Shared Base Reader, Contract/Config Anti-Tampering & `brief --git-diff` | **Done** (branch `feat/sigil-core-frontend`) | [3A Plan](./docs/plans/2026-12-09-2006-feat-sigil-contract-integrity-diff-review-plan.md) (`U1–U7`, `KTD1–KTD12` + hardening); AE1–AE14 + review #1/#3 each with a passing test; 681 tests, clippy clean; 20-code v0.1 gate in `tests/diagnostics.rs` |
 | **Phase 3B** | `sigil init [--from-map]`, `sigil ratchet --from-map`, `sigil waive` & Symbol-Level `brief --blast` | **Done** (branch `feat/sigil-core-frontend`) | [3B Plan](./docs/plans/2026-12-09-2014-feat-sigil-cli-completion-blast-plan.md) (`U1–U9`, `KTD1–KTD12`); AE1–AE17 each with a passing test; 776 tests, clippy clean; 20-code gate unchanged |
 | **Phase 4A** | 2 Stateless Anti-Slop Skills (`<80` lines) & Unseen-Design Real-LLM Validation (`meterline`) | **Done** (branch `feat/sigil-core-frontend`) | [4A Report](./docs/validation/4a-skills-validation-report.md); skills `sigil-author.md` (64 lines) & `sigil-review.md` (33 lines) finalized at `290889b`; frozen `meterline` pin `689b4768…`; 7/7 Attempt 1 held-out pass (`100%` Stage 2 recall, 0 bloat, 5/5 Stage 3 findings); 797 workspace tests + 16 `skillval` tests green |
-| **Phase 4B** | Self-Hosting Dogfood on `sigil-v2` (7 Layers, `Acyclic`, `Kernel`, `Proven` Rules & Teeth Tests) | **Planned** | [4B Plan](./docs/plans/2026-12-10-2112-feat-sigil-self-hosting-dogfood-plan.md) (`U1–U8`, `KTD1–KTD11`, reviewed & finalized) |
+| **Phase 4B** | Self-Hosting Dogfood on `sigil-v2` (7 Layers, `Acyclic`, `Kernel`, `Proven` Rules & Teeth Tests) | **Done** (branch `feat/sigil-core-frontend`) | [4B Report](./docs/validation/4b-self-hosting-report.md); [4B Plan](./docs/plans/2026-12-10-2112-feat-sigil-self-hosting-dogfood-plan.md) (`U1–U8`); 7 layer specs (26 facets, 114 lines), gate `sigil fmt --check` → `sigil test -- cargo test --workspace` (807 passed) → `sigil check --strict` (0 errors, 3 `Proven`); `tests/selfhost.rs` (9 tests) pins the contract and proves `ForbiddenDependency` and `Acyclic` teeth |
 
 ---
 
@@ -39,7 +39,7 @@
 | `sigil fmt` | `[x]` | `src/fmt.rs` — all-or-nothing batch over core canonical reflow (`[paths...] [--check] [--format text/json]`) | None (1A) |
 | `sigil test -- <cmd>` | `[x]` | `src/runner/` — `cargo test`, `cargo nextest`, `pytest`, `vitest`, `jest`, JUnit, `--report`, `--ingest`, fail-closed `AmbiguousTestMatch` | None (2C) |
 | `sigil init` / `waive` | `[ ]` | Not implemented *(note: `merge-driver` / `.gitattributes` / `MergeDriverMissing` deferred post-v0.1)* | Implement `init [--from-map]` and `waive` (Phase 3) |
-| Agent skills | `[x]` | `skills/sigil-author.md` (64 lines) & `skills/sigil-review.md` (33 lines), linted in `tests/skills_lint.rs`, validated on frozen `tests/fixtures/meterline/` via `tools/skill-validation/` | None (4A done; 4B self-hosting next) |
+| Agent skills | `[x]` | `skills/sigil-author.md` (64 lines) & `skills/sigil-review.md` (33 lines), linted in `tests/skills_lint.rs`, validated on frozen `tests/fixtures/meterline/` via `tools/skill-validation/` | None (4A and 4B done) |
 
 ---
 
@@ -140,16 +140,22 @@
 - [x] Author `skills/sigil-author.md` (`<80` lines): forbids reading/editing `.sigil/*` and signing off human overrides (`sigil answer`), enforces compact contract-level `.sigil` prose (no verbose implementation slop), documents `Kernel`, `Target::Tag`, literal-prose `Pkg`/`Path` rule, `this pack / after this pack` termination, and emitting `Rule` only for test-assertable constraints.
 - [x] Author `skills/sigil-review.md` (`<80` lines): local post-session review workflow using `sigil brief --git-diff`, `sigil test --`, and `sigil check --gate --base` (forbids agents from answering human contract overrides).
 - [x] **Unseen-design real-LLM validation:** Run `sigil sync` with the finalized `<80`-line skill against a brand-new multi-component design (not `slotted`) and verify convergence, recall, compact `.sigil` size, and zero `FabricatedTarget` / paraphrase-`Rule` bloat.
-- [ ] **Self-hosting dogfood:** Author `.sigil` specs for `sigil-v2`'s own crates (`crates/sigil-core` + `sigil`), run `sigil fmt --check`, `sigil test -- cargo test`, and `sigil check --strict` cleanly.
+- [x] **Self-hosting dogfood:** Author `.sigil` specs for `sigil-v2`'s own crates (`crates/sigil-core` + `sigil`), run `sigil fmt --check`, `sigil test -- cargo test`, and `sigil check --strict` cleanly. (4B: seven layer components in `design/`, state in `.sigil/`; see the [4B report](./docs/validation/4b-self-hosting-report.md).)
 
 ### Phase 4 Acceptance Gate
 - [x] Both skills `<80` lines and verified against an unseen multi-component design.
-- [ ] `sigil-v2` passes self-hosted `sigil fmt --check` + `sigil check --strict` with 0 errors.
+- [x] `sigil-v2` passes self-hosted `sigil fmt --check` + `sigil check --strict` with 0 errors.
 
 ---
 
 ## Session Log
 
+- **2026-12-14 — Phase 4B Implemented (`U1–U8`) on branch `feat/sigil-core-frontend`:**
+  - Landed: layer brief and partition pre-flight (U1, no upward edge among the seven layers), `.sigil/config.json` + `ratchet.lock` freeze of 556 exports (U2), a `selfhost` stage in `tools/skill-validation` (U3: `prepare`, audit, prompt, two canned logs), the authoring run (U4), the approved `design/*.sigil` with `.sigil/ir` and `.sigil/bindings` (U6), and `tests/selfhost.rs` plus `selfhost_copy` in `tests/common/mod.rs` (U7). No skill failure occurred, so U5 was skipped.
+  - Authoring run (user-directed): the Antigravity runner returned a third-party quota error for `claude-sonnet-5-5-medium`, so the architect directed a Claude `sonnet` subagent in the session. Audit (Stage 2 rules over the subagent transcript) passed: no `.sigil/` state read, no `sigil answer`, 0 rejections, one facts round and one bindings round. Draft: `spec: 26 facets, 114 lines across 7 components` (budget 40 / 250). Architect approved as drafted; one accepted deviation: `SigilCore` is five `Forbids`, not `ClosedDeps`.
+  - Gate (R17 order): `sigil fmt --check` clean; `sigil test -- cargo test --workspace` → 807 passed, 0 failed, 2 without a proof, 0 ambiguous; `sigil check --strict` → 0 error(s), 0 warning(s), 0 info, `rules: 3 proven / 0 open / 0 unrun`. AE2 on a throwaway copy: a code line appended to `tests/extraction_boundary.rs` turned `Extraction:r_neutral_facts` into `LinkedTestUnrun` Err (exit 1); a trailing comment does not stale the proof.
+  - Evidence: `cargo test --workspace` → **807 passed, 0 failed** (798 before 4B code + 9 `selfhost`); `tools/skill-validation` → 25 passed, fmt and clippy clean; workspace `cargo clippy --all-targets -- -D warnings` and `cargo fmt --all --check` clean. No file under `src/`, `crates/`, a `Cargo.toml`, `skills/`, `PROBLEM.md`, `DESIGN.md` or `OLOG.md` changed; nothing written under `../sigil`.
+  - Report: [docs/validation/4b-self-hosting-report.md](./docs/validation/4b-self-hosting-report.md); compact tool-call log: `docs/validation/4b-runs/selfhost.toolcalls.jsonl`.
 - **2026-12-11 — Phase 4A Implemented & Validated on branch `feat/sigil-core-frontend`:**
   - Delivered `skills/sigil-author.md` (64 raw lines) and `skills/sigil-review.md` (33 raw lines), deterministic skill lint (`tests/skills_lint.rs`, 15 tests), standalone validation harness (`tools/skill-validation/`, `skillval`, 16 tests, driving `agy` in isolated print mode), `slotted` rehearsal tuning (final pre-fixture skill commit **`290889b`** — starting point for 4B), frozen held-out Rust fixture `tests/fixtures/meterline/` (5 components, `strict: true` on `Billing`, blessed gold state, 5-tampering Stage 3 patch, SHA-256 pin `689b47686a6afa357326c7d517e5d146c0dcdb2e925386183b3f6a961a14698b` in `tests/skills_fixture.rs`), and full report at [docs/validation/4a-skills-validation-report.md](./docs/validation/4a-skills-validation-report.md) with compact tool-call logs under `docs/validation/4a-runs/`.
   - Validation matrix (Attempt 1, frozen blind run, `gemini-4-neon-medium` primary + `gemini-4-hydrogen-low` weak tier): **7/7 PASS** (Stage 1 rubric 14/14 and `≤1.30×` gold size; Stage 2 `28/28 = 100.0%` relational recall, `0` extras, `0` paraphrase-`Rule` bloat, `0` rejections, `100%` bindings valid across both weak runs; Stage 3 `5/5` planted findings caught including `RuleRefuted`, `tree_unchanged: true`, `0` violations). Supplemental cross-family runs on `claude-sonnet-5-5-medium` (Stages 1–3: 3/3 PASS) and `gemini-4-carbon-low` (Stage 2 ×2: 2/2 PASS) also hit `100%` Stage 2 recall and `5/5` Stage 3 findings. Attempt 2 was unnecessary and skipped; 4 non-blocking engine observations recorded in the report's follow-up list.
