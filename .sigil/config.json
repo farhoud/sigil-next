@@ -1,0 +1,84 @@
+{
+  "sigilVersion": "0.9.0",
+  "workspace": {
+    "name": "sigil-v2",
+    "members": []
+  },
+  "files": {
+    "include": [
+      "**/*.sigil"
+    ],
+    "exclude": [
+      ".git/**",
+      ".deno/**",
+      "node_modules/**",
+      "build/**",
+      "coverage/**",
+      "tests/fixtures/**",
+      "tools/**",
+      "target/**"
+    ]
+  },
+  "tools": {
+    "sigil": {
+      "components": {
+        "Vocab": {
+          "scope": [
+            "src/lib.rs"
+          ],
+          "strict": "ratchet",
+          "exports": "boundary"
+        },
+        "SigilCore": {
+          "scope": [
+            "crates/sigil-core/**"
+          ],
+          "strict": "ratchet",
+          "exports": "boundary"
+        },
+        "Frontend": {
+          "scope": [
+            "src/config.rs",
+            "src/design.rs"
+          ],
+          "strict": "ratchet",
+          "exports": "boundary"
+        },
+        "Extraction": {
+          "scope": [
+            "src/extract/**",
+            "src/resolve/**"
+          ],
+          "strict": "ratchet",
+          "exports": "boundary"
+        },
+        "Verification": {
+          "scope": [
+            "src/kernel.rs",
+            "src/base.rs",
+            "src/challenge.rs",
+            "src/weaken.rs",
+            "src/store.rs",
+            "src/evidence.rs"
+          ],
+          "strict": "ratchet",
+          "exports": "boundary"
+        },
+        "Commands": {
+          "scope": [
+            "src/**"
+          ],
+          "strict": "ratchet",
+          "exports": "boundary"
+        },
+        "Cli": {
+          "scope": [
+            "src/main.rs"
+          ],
+          "strict": "ratchet",
+          "exports": "boundary"
+        }
+      }
+    }
+  }
+}
