@@ -120,7 +120,7 @@ pub fn prepare_stage(opts: &PrepareOpts) -> Result<(), String> {
             });
             std::fs::create_dir_all(opts.run_dir.join(".sigil")).map_err(|e| e.to_string())?;
             std::fs::write(opts.run_dir.join(".sigil/config.json"), serde_json::to_string_pretty(&cfg).unwrap() + "\n").map_err(|e| e.to_string())?;
-            copy_file_creating_parent(&opts.skills_dir.join("sigil-author.md"), &opts.run_dir.join("skills/sigil-author.md"))?;
+            copy_file_creating_parent(&resolve_skill(&opts.skills_dir, "sigil-author"), &opts.run_dir.join("skills/sigil-author.md"))?;
         }
         Stage::Stage2 => {
             copy_tree(&opts.fixture_dir, &opts.run_dir, &["gold", ".git", "target", "Cargo.lock"])?;
@@ -134,7 +134,7 @@ pub fn prepare_stage(opts: &PrepareOpts) -> Result<(), String> {
             if let Some(ref ov) = opts.overlay_dir {
                 copy_tree(ov, &opts.run_dir, &[".git", "target"])?;
             }
-            copy_file_creating_parent(&opts.skills_dir.join("sigil-author.md"), &opts.run_dir.join("skills/sigil-author.md"))?;
+            copy_file_creating_parent(&resolve_skill(&opts.skills_dir, "sigil-author"), &opts.run_dir.join("skills/sigil-author.md"))?;
         }
         Stage::Stage3 => {
             copy_tree(&opts.fixture_dir, &opts.run_dir, &["gold", ".git", "target", "Cargo.lock"])?;
@@ -145,7 +145,7 @@ pub fn prepare_stage(opts: &PrepareOpts) -> Result<(), String> {
             for sub in ["ir", "bindings"] {
                 copy_tree_if_present(&state_src.join(sub), &opts.run_dir.join(".sigil").join(sub), &[])?;
             }
-            copy_file_creating_parent(&opts.skills_dir.join("sigil-review.md"), &opts.run_dir.join("skills/sigil-review.md"))?;
+            copy_file_creating_parent(&resolve_skill(&opts.skills_dir, "sigil-review"), &opts.run_dir.join("skills/sigil-review.md"))?;
             run_git(&opts.run_dir, &["init", "-q"])?;
             run_git(&opts.run_dir, &["config", "user.name", "skillval"])?;
             run_git(&opts.run_dir, &["config", "user.email", "skillval@local"])?;
@@ -160,11 +160,16 @@ pub fn prepare_stage(opts: &PrepareOpts) -> Result<(), String> {
             copy_repo_tree(&opts.fixture_dir, &opts.run_dir, true)?;
             let brief_src = opts.brief_override.clone().unwrap_or_else(|| opts.fixture_dir.join("docs/validation/4b-layer-brief.md"));
             copy_file_creating_parent(&brief_src, &opts.run_dir.join("brief.md"))?;
-            copy_file_creating_parent(&opts.skills_dir.join("sigil-author.md"), &opts.run_dir.join("skills/sigil-author.md"))?;
+            copy_file_creating_parent(&resolve_skill(&opts.skills_dir, "sigil-author"), &opts.run_dir.join("skills/sigil-author.md"))?;
         }
     }
 
     Ok(())
+}
+
+fn resolve_skill(skills_dir: &Path, name: &str) -> PathBuf {
+    let dir_skill = skills_dir.join(name).join("SKILL.md");
+    if dir_skill.is_file() { dir_skill } else { skills_dir.join(format!("{name}.md")) }
 }
 
 #[cfg(test)]

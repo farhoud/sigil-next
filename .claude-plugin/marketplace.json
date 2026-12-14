@@ -1,0 +1,26 @@
+{
+  "name": "sigil-marketplace",
+  "owner": {
+    "name": "Sigil"
+  },
+  "metadata": {
+    "description": "Sigil architectural contract verification plugin for Claude Code",
+    "version": "0.1.0"
+  },
+  "plugins": [
+    {
+      "name": "sigil",
+      "description": "Compact architectural specs (.sigil), zero-drift contract verification, and post-session erosion review.",
+      "author": {
+        "name": "Sigil"
+      },
+      "tags": [
+        "architecture",
+        "contracts",
+        "verification",
+        "code-review"
+      ],
+      "source": "./"
+    }
+  ]
+}

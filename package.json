@@ -1,0 +1,16 @@
+{
+  "name": "sigil",
+  "version": "0.1.0",
+  "description": "Compact architectural specs (.sigil), zero-drift contract verification, and post-session erosion review.",
+  "license": "MIT",
+  "type": "module",
+  "private": true,
+  "pi": {
+    "extensions": [
+      "./.pi/extensions/sigil.ts"
+    ],
+    "skills": [
+      "./skills"
+    ]
+  }
+}

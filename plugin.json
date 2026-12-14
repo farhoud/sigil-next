@@ -1,0 +1,11 @@
+{
+  "name": "sigil",
+  "displayName": "Sigil",
+  "version": "0.1.0",
+  "description": "Compact architectural specs (.sigil), zero-drift contract verification, and post-session erosion review.",
+  "suggestedPrompts": [
+    "Author .sigil specs for this repository and sync them to IR and bindings",
+    "Run a read-only Sigil post-session review against HEAD",
+    "Check architectural boundaries and explain the blast radius of my changes"
+  ]
+}

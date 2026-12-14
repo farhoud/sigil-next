@@ -1,0 +1,14 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "if [ -f .sigil/config.json ]; then cat \"${CLAUDE_PLUGIN_ROOT}/rules/AGENTS.md\"; fi"
+          }
+        ]
+      }
+    ]
+  }
+}
