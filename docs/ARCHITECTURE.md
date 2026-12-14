@@ -88,14 +88,32 @@ flowchart TD
 2. **Syntax cache** (`src/extract/cache.rs`): `.sigil/cache/ast.json` stores raw `FileFacts` only (no resolved paths), keyed by file size, mtime, a 2 s racily-clean window, and `extractor_version()` (a hash of the extractor source files). Config edits re-run resolution without re-parsing unchanged source files. Corrupt or unwritable cache silently falls back to cold parsing.
 3. **Resolvers** (`src/resolve/{ts,rust,py}.rs`): turn raw specifiers into intra-repo file paths or external package names using `tsconfig.json` (`baseUrl`/`paths`, JSONC-tolerant), `Cargo.toml` workspaces/targets, and `pyproject.toml` (`setuptools`/`poetry`/`hatch`) + stdlib table. Unresolved configured-local imports are reported as informational counts, never errors.
 
-### 3.3 Sync Pack & Apply Loop (`src/sync.rs`)
-1. `sigil sync --pack` runs deterministic pre-work first: auto-heals renamed `Implements`/`ImplementsRule` bindings whose `norm_ast_hash` (`h`) uniquely matches a moved symbol, then finds every facet without a live IR row and every `Exposes` tag without an `Implements` binding.
-2. It emits a token-budgeted pack with short handles (`f1`, `f2`, …, `b1`, `b2`, …) and writes the pack metadata to `.sigil/cache/packs/<id>.json`.
-3. `sigil sync --apply -` reads the JSON response from stdin, checks each item against current disk state:
-   - Verifies handle/pack ID freshness (returns `retry` on stale handles).
-   - Runs `store::validate_row`: checks exact `Comp` names, legal `Fact` shapes (`Tag` targets only in `Imports`), anti-fabrication (`Pkg`/`Path` literals must appear verbatim in that facet's own evidence), and anti-hollowing (a `constraints` facet mentioning a declared component cannot be left `unformalized`).
-   - Validates new direct bindings (`Implements`, `ImplementsRule`, `TestedBy`, `Anchor`, `Probe`) against real symbols/tests/files on disk.
-   - Commits accepted items atomically and returns per-item `accepted` / `rejected` / `retry` lists.
+### 3.3 Facet-to-IR Compilation (`sigil sync`, `src/sync.rs`)
+`sigil` itself contains **no LLM client or API key**. Converting `.sigil` prose into IR is a three-step handshake between the deterministic binary and your coding agent (driven by `skills/sigil-author/SKILL.md`):
+
+1. **`sigil sync --pack` (deterministic pack builder):**
+   - First runs rename auto-heal: any `Implements` / `ImplementsRule` binding whose symbol vanished is re-pointed automatically if a unique unbound symbol in the same component has the exact same `norm_ast_hash` (`h`).
+   - Collects every compiled facet (`state`, `logic`, `constraints`, `cases`, `interface`) that has no live matching row in `.sigil/ir/<Comp>.jsonl` (missing, stale SHA, or invalid) plus every unbound `interface` tag with name-matched symbol candidates.
+   - Emits a token-budgeted pack (`≤3,800` tokens) of short handles (`f1`, `f2`, … for facets; `b1`, `b2`, … for bindings) and snapshots each handle's `Facet::sha()` / candidate hashes to `.sigil/cache/packs/<id>.json`.
+2. **Agent translation (prose → typed Fact JSON):**
+   - Your coding agent reads each `fN` handle and translates it into either:
+     - `"facts": [...]` using the 11-variant `Fact` enum (`Kernel`, `Forbids`, `Allows`, `ClosedDeps`, `Acyclic`, `OnlyImporter`, `Depends`, `Imports`, `Exposes`, `Claim`, `Rule`), or
+     - `"unformalized": "background_prose" | "illustrative_case" | "non_import_ops"` for descriptive facets with no enforceable boundary or rule.
+   - Example:
+     ```text
+     # Pack input (stdout of `sigil sync --pack`):
+     f1 Extraction constraints:~:c49e3705 tags=["neutral facts boundary"]
+        consumers read only neutral file facts and the resolver table, never a language module or the parser
+
+     # Resulting IR row written to `.sigil/ir/Extraction.jsonl`:
+     {"key":"constraints:~:c49e3705","sha":"c49e3705852e2b45","facts":[{"Rule":{"id":"r_neutral_facts","tag":"neutral facts boundary","summary":"consumers read only neutral file facts and the resolver table, never a language module or the parser"}}]}
+     ```
+3. **`sigil sync --apply -` (deterministic validator & atomic writer):**
+   - Acquires `.sigil/cache/.write.lock`, re-loads disk state, and checks every item individually:
+     - **TOCTOU freshness:** rejects as `stale` (retry) if `f.sha()` or bind candidates changed since `--pack`.
+     - **Shape, anti-fabrication, anti-hollowing (`store::validate_row`):** rejects invalid JSON, combining non-empty `facts` with `unformalized`, `Tag` targets outside `Imports`, `Pkg`/`Path` literals missing from that facet's own evidence (`FabricatedTarget`), `constraints` facets naming a declared component left `unformalized` (`FactsHollowed`), and unknown `Comp` refs (`DanglingRef`).
+     - **Direct bindings:** validates new `Implements`, `ImplementsRule`, `TestedBy`, `Anchor`, and `Probe` rows against real symbols/tests/files on disk.
+   - Atomically upserts accepted rows stamped with `sha: f.sha()[..16]` into `.sigil/ir/<Comp>.jsonl` (garbage-collecting orphan rows whose facet keys were removed from `.sigil`) and prints per-item `committed` / `stale` / `rejected` lists. Repeat `--pack` until `this pack: 0` / `DONE`.
 
 ### 3.4 Verification Kernel (`src/kernel.rs`)
 `kernel::check_with_base` evaluates the loaded `World` in five deterministic passes:
