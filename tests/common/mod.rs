@@ -47,6 +47,32 @@ pub fn copy_filtered(from: &Path, to: &Path) {
     }
 }
 
+/// Copy the repository into a temp workspace keeping `design/` and the committed `.sigil/` state (`config.json`, `ratchet.lock`,
+/// `ir/`, `bindings/`), so the copy checks against the repository's own contract. Skips `.git`, `target`, `node_modules`,
+/// `.sigil/cache` (no proofs, no cache carry over) and symlinks. `copy_filtered` cannot serve here: it strips `design/` and `.sigil`.
+pub fn selfhost_copy(tag: &str) -> Ws {
+    fn rec(from: &Path, to: &Path, in_sigil: bool) {
+        std::fs::create_dir_all(to).unwrap();
+        for e in std::fs::read_dir(from).unwrap().flatten() {
+            let name = e.file_name().to_string_lossy().to_string();
+            let ty = e.file_type().unwrap();
+            if ty.is_symlink() || [".git", "target", "node_modules"].contains(&name.as_str()) || (in_sigil && name == "cache") {
+                continue;
+            }
+            let (p, q) = (e.path(), to.join(&name));
+            if ty.is_dir() {
+                rec(&p, &q, name == ".sigil");
+            } else {
+                std::fs::copy(&p, &q).unwrap();
+            }
+        }
+    }
+    let root = std::env::temp_dir().join(format!("sigil-selfhost-{}-{tag}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    rec(Path::new(env!("CARGO_MANIFEST_DIR")), &root, false);
+    Ws { root }
+}
+
 /// Every file under `root` as `(relative path, mtime)`, skipping what `copy_filtered` skips.
 pub fn mtimes(root: &Path) -> std::collections::BTreeMap<String, std::time::SystemTime> {
     fn rec(dir: &Path, base: &Path, out: &mut std::collections::BTreeMap<String, std::time::SystemTime>) {
